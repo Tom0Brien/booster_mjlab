@@ -88,6 +88,16 @@ dataset, retargeted onto the parallel-ankle K1:
     width="720">
 </picture>
 
+### 4. Goalkeeper (fine-tuned from the NUbots K1 walk)
+
+Fine-tune the NUbots booster_mjlab walk into a goalkeeper that stays on its feet, with the
+ball's position as one extra observation. See [docs/goalkeeper.md](docs/goalkeeper.md).
+
+```bash
+uv run python -m booster_mjlab.scripts.import_onnx_policy path/to/k1_walk_mjlab.onnx checkpoints/walk_gk_init.pt --extra-obs 2
+uv run train Mjlab-Goalkeeper-Flat-DA-Booster-K1 --env.scene.num-envs 4096 --agent.init-checkpoint checkpoints/walk_gk_init.pt
+```
+
 ## Tasks
 
 Velocity tasks come in `Flat` and `Rough` terrain variants, optionally with `-Amp-` (motion prior) and

@@ -1,0 +1,366 @@
+"""Booster K1 goalkeeper environment.
+
+Starts from the flat velocity task the NUbots walk was trained on (``Mjlab-Velocity-Flat-Amp-
+DA-Muon-Booster-K1``, run ``poi732yy``), keeps its 75-float actor layout with the command fixed at
+zero, and appends the 2-float ball position. Adds a goal, a ball and a shot generator.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+
+from mjlab.entity import EntityCfg
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
+from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.managers.termination_manager import TerminationTermCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg
+from mjlab.tasks.velocity import mdp as vel_mdp
+
+from booster_mjlab.environment.ball.ball_constants import (
+    BALL_MASS_SCALE_RANGE,
+    BALL_ROLLING_RESISTANCE,
+    get_ball_cfg,
+    get_ball_friction_dr_ranges,
+    get_ball_radius,
+)
+from booster_mjlab.environment.goal.goal_constants import (
+    DIVISION_SCALE,
+    Division,
+)
+from booster_mjlab.environment.goal.goal_constants import (
+    get_spec as get_goal_spec,
+)
+from booster_mjlab.robots.booster_k1.k1_constants import (
+    K1_ACTION_SCALE,
+    get_k1_robot_cfg,
+)
+from booster_mjlab.tasks.goalkeeper import mdp
+from booster_mjlab.tasks.velocity.config.k1.env_cfgs import booster_k1_flat_env_cfg
+
+# skill::Walk (Walk.yaml) tracks the look-skill head targets with these gains.
+HEAD_KP = 10.0
+HEAD_KD = 0.5
+
+# Actor terms of the velocity policy, in deployment order.
+_WALK_ACTOR_TERMS = (
+    "base_ang_vel",
+    "projected_gravity",
+    "joint_pos",
+    "joint_vel",
+    "actions",
+    "command",
+)
+
+
+def _robot_cfg() -> EntityCfg:
+    robot = get_k1_robot_cfg()
+    assert robot.articulation is not None
+    actuators = tuple(
+        dataclasses.replace(a, stiffness=HEAD_KP, damping=HEAD_KD)
+        if tuple(a.target_names_expr) == ("Head_.*",)
+        else a
+        for a in robot.articulation.actuators
+    )
+    robot.articulation = dataclasses.replace(robot.articulation, actuators=actuators)
+    return robot
+
+
+##
+# Goalkeeper.
+##
+
+GOAL_DIVISION = Division.MID
+"""2.4 m x 1.6 m goal. RoboCup KidSize uses 2.6 m; MID is the closest asset."""
+BALL_SIZE = 4
+
+
+def _goal_cfg(division: Division) -> EntityCfg:
+    # The goal mesh has its mouth on local y = 0 facing +y; rotate -90 deg about z so the
+    # mouth faces +x with the goal line on world x = 0.
+    return EntityCfg(
+        init_state=EntityCfg.InitialStateCfg(
+            pos=(0.0, 0.0, 0.0), rot=(math.sqrt(0.5), 0.0, 0.0, -math.sqrt(0.5))
+        ),
+        spec_fn=lambda: get_goal_spec(division),
+    )
+
+
+def goalkeeper_env_cfg(
+    play: bool = False, symmetric: bool = False
+) -> ManagerBasedRlEnvCfg:
+    cfg = booster_k1_flat_env_cfg(play=play)
+    cfg.scene.entities["robot"] = _robot_cfg()
+
+    scale = DIVISION_SCALE[GOAL_DIVISION]
+    goal_half_width = (0.847056 - 0.052941) * scale  # post centre - post half-thickness
+    crossbar = 1.147059 * scale - 0.052941 * scale
+    ball_radius = get_ball_radius(BALL_SIZE)
+
+    ##
+    # Scene.
+    ##
+    cfg.scene.entities["ball"] = get_ball_cfg(size=BALL_SIZE, ball_pos=(3.0, 0.0, None))
+    cfg.scene.entities["goal"] = _goal_cfg(GOAL_DIVISION)
+    # Every env shares one goal at the origin; envs are separate worlds, so no overlap issues.
+    cfg.scene.env_spacing = 0.0
+    cfg.scene.sensors = (
+        *cfg.scene.sensors,
+        ContactSensorCfg(
+            name="robot_ball_contact",
+            primary=ContactMatch(mode="subtree", pattern="Trunk", entity="robot"),
+            secondary=ContactMatch(mode="body", pattern="ball", entity="ball"),
+            fields=("found",),
+            reduce="none",
+            num_slots=1,
+        ),
+    )
+    # The ball uses condim 6 with rolling friction; only the elliptic cone matches the
+    # rigid-body roll-out (see ball_constants).
+    cfg.sim.mujoco.cone = "elliptic"
+    cfg.sim.nconmax = 120
+    cfg.sim.njmax = 600
+    cfg.episode_length_s = 20.0
+    cfg.viewer.distance = 5.0
+
+    ##
+    # Actions and commands.
+    ##
+    walk_action = cfg.actions["joint_pos"]
+    cfg.actions["joint_pos"] = mdp.HeadTrackedJointPositionActionCfg(
+        entity_name=walk_action.entity_name,
+        actuator_names=walk_action.actuator_names,
+        scale=K1_ACTION_SCALE,
+        use_default_offset=True,
+        head_tracker=mdp.HeadTrackerCfg(),
+    )
+    cfg.commands = {
+        "shot": mdp.ShotCommandCfg(
+            resampling_time_range=(4.5, 6.0),
+            goal_half_width=goal_half_width,
+            crossbar_height=crossbar,
+            ball_radius=ball_radius,
+            rolling_resistance=BALL_ROLLING_RESISTANCE,
+            debug_vis=True,
+        )
+    }
+
+    ##
+    # Observations.
+    ##
+    ball_obs_params = {
+        "scale": 3.0,
+        "clip": 2.0,
+        "camera_hz": (15.0, 30.0),
+        "latency_steps": (2, 5),  # 40-100 ms at 50 Hz
+        "dropout_prob": 0.15,
+        "fov_half_angles": (math.radians(40.0), math.radians(30.0)),
+        "max_range": 8.0,
+        "noise_std": (0.02, 0.03),
+    }
+    walk_terms = cfg.observations["actor"].terms
+    actor = {name: walk_terms[name] for name in _WALK_ACTOR_TERMS}
+    actor["command"] = ObservationTermCfg(func=mdp.zero_command)
+    actor["ball"] = ObservationTermCfg(
+        func=mdp.ball_position_camera,
+        params={**ball_obs_params, "enable_corruption": not play},
+    )
+    critic = {
+        **{
+            k: ObservationTermCfg(func=v.func, params=v.params)
+            for k, v in actor.items()
+        },
+        "ball": ObservationTermCfg(
+            func=mdp.ball_position_camera,
+            params={**ball_obs_params, "enable_corruption": False},
+        ),
+        "base_lin_vel": ObservationTermCfg(
+            func=vel_mdp.builtin_sensor, params={"sensor_name": "robot/imu_lin_vel"}
+        ),
+        "ball_pos": ObservationTermCfg(func=mdp.ball_pos_heading),
+        "ball_vel": ObservationTermCfg(func=mdp.ball_vel_heading),
+        "goal_pose": ObservationTermCfg(func=mdp.robot_goal_pose),
+        "shot_state": ObservationTermCfg(func=mdp.shot_state),
+        "foot_contact": ObservationTermCfg(
+            func=vel_mdp.foot_contact, params={"sensor_name": "feet_ground_contact"}
+        ),
+    }
+    cfg.observations = {
+        "actor": ObservationGroupCfg(
+            terms=actor, concatenate_terms=True, enable_corruption=not play
+        ),
+        "critic": ObservationGroupCfg(
+            terms=critic, concatenate_terms=True, enable_corruption=False
+        ),
+    }
+
+    ##
+    # Events.
+    ##
+    events = cfg.events
+    events["reset_base"] = EventTermCfg(
+        func=vel_mdp.reset_root_state_uniform,
+        mode="reset",
+        params={
+            "pose_range": {
+                "x": (0.15, 0.9),
+                "y": (-0.6, 0.6),
+                "z": (0.0, 0.02),
+                "yaw": (-0.6, 0.6),
+            },
+            "velocity_range": {
+                "x": (-0.2, 0.2),
+                "y": (-0.2, 0.2),
+                "z": (0.0, 0.0),
+                "roll": (-0.1, 0.1),
+                "pitch": (-0.1, 0.1),
+                "yaw": (-0.2, 0.2),
+            },
+        },
+    )
+    events["reset_robot_joints"].params["position_range"] = (-0.05, 0.05)
+    # Pushes, foot friction, gain/encoder/inertia DR: as in the walk's training env.
+    events["ball_friction"] = EventTermCfg(
+        mode="startup",
+        func=vel_mdp.dr.geom_friction,
+        params={
+            "asset_cfg": SceneEntityCfg("ball", geom_names=("ball_collision",)),
+            "operation": "scale",
+            "axes": [0, 1, 2],
+            "ranges": get_ball_friction_dr_ranges(),
+        },
+    )
+    events["ball_mass"] = EventTermCfg(
+        mode="startup",
+        func=vel_mdp.dr.body_mass,
+        params={
+            "asset_cfg": SceneEntityCfg("ball", body_names=("ball",)),
+            "operation": "scale",
+            "ranges": BALL_MASS_SCALE_RANGE,
+        },
+    )
+
+    ##
+    # Rewards.
+    ##
+    cfg.rewards = {
+        # Outcomes.
+        "goal_conceded": RewardTermCfg(func=mdp.goal_conceded, weight=-200.0),
+        "shot_saved": RewardTermCfg(func=mdp.shot_saved, weight=100.0),
+        "ball_touched": RewardTermCfg(func=mdp.ball_touched, weight=50.0),
+        # Shaping.
+        "intercept_alignment": RewardTermCfg(
+            func=mdp.intercept_alignment, weight=2.0, params={"std": 0.25}
+        ),
+        "guard_position": RewardTermCfg(
+            func=mdp.guard_position, weight=1.0, params={"std": 0.3, "depth": 0.4}
+        ),
+        "face_field": RewardTermCfg(
+            func=mdp.face_field, weight=0.5, params={"std": 0.5}
+        ),
+        "alive": RewardTermCfg(func=vel_mdp.is_alive, weight=0.5),
+        # Staying on its feet.
+        "terminated": RewardTermCfg(func=vel_mdp.is_terminated, weight=-200.0),
+        "flat_orientation": RewardTermCfg(
+            func=vel_mdp.flat_orientation_l2, weight=-1.0
+        ),
+        "ang_vel_xy": RewardTermCfg(func=mdp.ang_vel_xy_l2, weight=-0.15),
+        # Regularisers.
+        "pose": RewardTermCfg(
+            func=mdp.weighted_pose_deviation,
+            weight=-0.5,
+            params={
+                "weights": {
+                    r"Head_.*": 0.0,
+                    r".*_Shoulder_Pitch": 0.1,
+                    r".*_Shoulder_Roll": 1.0,
+                    r".*_Elbow_.*": 1.0,
+                    r".*_Hip_Pitch": 0.01,
+                    r".*_Hip_Roll": 1.0,
+                    r".*_Hip_Yaw": 1.0,
+                    r".*_Knee_Pitch": 0.01,
+                    r".*_Ankle_.*": 1.0,
+                }
+            },
+        ),
+        "dof_pos_limits": RewardTermCfg(func=vel_mdp.joint_pos_limits, weight=-1.0),
+        "action_rate": RewardTermCfg(func=vel_mdp.action_rate_l2, weight=-0.01),
+        "feet_slip": RewardTermCfg(
+            func=mdp.feet_slip_always,
+            weight=-0.25,
+            params={
+                "sensor_name": "feet_ground_contact",
+                "asset_cfg": SceneEntityCfg(
+                    "robot", site_names=("left_foot", "right_foot")
+                ),
+            },
+        ),
+        "self_collisions": RewardTermCfg(
+            func=vel_mdp.self_collision_cost,
+            weight=-1.0,
+            params={"sensor_name": "self_collision"},
+        ),
+    }
+
+    ##
+    # Terminations: falling is the one thing it must not do.
+    ##
+    cfg.terminations = {
+        "time_out": TerminationTermCfg(func=vel_mdp.time_out, time_out=True),
+        "fell_over": TerminationTermCfg(
+            func=vel_mdp.bad_orientation, params={"limit_angle": math.radians(50.0)}
+        ),
+        "base_too_low": TerminationTermCfg(
+            func=vel_mdp.root_height_below_minimum, params={"minimum_height": 0.32}
+        ),
+        "illegal_contact": TerminationTermCfg(
+            func=vel_mdp.illegal_contact,
+            params={"sensor_name": "non_foot_ground_contact"},
+        ),
+    }
+
+    ##
+    # Curriculum (env steps; 24 steps per PPO iteration).
+    ##
+    it = 24
+    cfg.curriculum = {
+        "shot_difficulty": CurriculumTermCfg(
+            func=mdp.shot_difficulty,
+            params={
+                "command_name": "shot",
+                "stages": [
+                    {"step": 0},
+                    {
+                        "step": 500 * it,
+                        "distance": (2.0, 5.0),
+                        "angle": (-math.radians(45.0), math.radians(45.0)),
+                        "arrival_speed": (0.5, 1.75),
+                        "target_spread": 1.0,
+                    },
+                    {
+                        "step": 1500 * it,
+                        "distance": (2.0, 6.0),
+                        "angle": (-math.radians(60.0), math.radians(60.0)),
+                        "arrival_speed": (0.75, 2.5),
+                        "target_spread": 1.2,
+                    },
+                    {
+                        "step": 3000 * it,
+                        "arrival_speed": (1.0, 3.5),
+                        "hold_time": (0.3, 1.2),
+                    },
+                ],
+            },
+        ),
+    }
+
+    if play:
+        cfg.episode_length_s = int(1e9)
+        cfg.terminations.pop("illegal_contact", None)
+        cfg.events.pop("push_robot", None)
+
+    return cfg
