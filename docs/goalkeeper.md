@@ -165,3 +165,14 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   (2.65 m), head limits from HardwareIO, `base_too_low` raised from 0.32 to 0.36 m (the robot's
   fall state says fallen below 0.35 m; v2 lunged under it in NUSim and set off get-ups). The
   curriculum restarts at level 0.
+
+  NUSim benchmark (same 40 shots, C++ `skill::Keep`):
+
+  | Checkpoint | Saved | Conceded | Stopped | Wide/post | Falls (any time) | Keeper mean \|y\| at kick |
+  |---|---|---|---|---|---|---|
+  | v2 `model_800` | 17 | 13 | 4 | 6 | 1+ | 0.44 m |
+  | v3 `model_700` | 24 | 8 | 4 | 4 | 2 | 0.35 m |
+  | v3 `model_1400` | 26 | 4 | 5 | 5 | 0 | 0.17 m |
+
+  `model_1400` saves 87 % of contested shots; the four goals were all 3.6–3.8 m/s, mostly into
+  the corners.
