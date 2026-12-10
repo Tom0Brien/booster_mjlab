@@ -74,8 +74,9 @@ def _robot_cfg() -> EntityCfg:
 # Goalkeeper.
 ##
 
-GOAL_DIVISION = Division.MID
-"""2.4 m x 1.6 m goal. RoboCup KidSize uses 2.6 m; MID is the closest asset."""
+GOAL_DIVISION = Division.LARGE
+"""Inner mouth 2.65 m wide, close to RoboCup KidSize's 2.6 m (the crossbar is too high, which
+does not matter for ground shots)."""
 BALL_SIZE = 4
 
 
@@ -124,7 +125,8 @@ def goalkeeper_env_cfg(
     cfg.sim.mujoco.cone = "elliptic"
     cfg.sim.nconmax = 120
     cfg.sim.njmax = 600
-    cfg.episode_length_s = 20.0
+    # Long enough that drifting out of goal costs something (the actor sees its goal pose).
+    cfg.episode_length_s = 40.0
     cfg.viewer.distance = 5.0
 
     ##
@@ -161,6 +163,7 @@ def goalkeeper_env_cfg(
         "fov_half_angles": (math.radians(40.0), math.radians(30.0)),
         "max_range": 8.0,
         "noise_std": (0.02, 0.03),
+        "history_steps": (5, 10, 15),
     }
     walk_terms = cfg.observations["actor"].terms
     actor = {name: walk_terms[name] for name in _WALK_ACTOR_TERMS}
@@ -168,6 +171,9 @@ def goalkeeper_env_cfg(
     actor["ball"] = ObservationTermCfg(
         func=mdp.ball_position_camera,
         params={**ball_obs_params, "enable_corruption": not play},
+    )
+    actor["goal_pose_localised"] = ObservationTermCfg(
+        func=mdp.goal_pose_localised, params={"enable_corruption": not play}
     )
     critic = {
         **{
@@ -177,6 +183,9 @@ def goalkeeper_env_cfg(
         "ball": ObservationTermCfg(
             func=mdp.ball_position_camera,
             params={**ball_obs_params, "enable_corruption": False},
+        ),
+        "goal_pose_localised": ObservationTermCfg(
+            func=mdp.goal_pose_localised, params={"enable_corruption": False}
         ),
         "base_lin_vel": ObservationTermCfg(
             func=vel_mdp.builtin_sensor, params={"sensor_name": "robot/imu_lin_vel"}
@@ -206,11 +215,12 @@ def goalkeeper_env_cfg(
         func=vel_mdp.reset_root_state_uniform,
         mode="reset",
         params={
+            # Wider than the guard area: the keeper has to find its way back into goal.
             "pose_range": {
-                "x": (0.15, 0.9),
-                "y": (-0.6, 0.6),
+                "x": (0.15, 1.8),
+                "y": (-1.2, 1.2),
                 "z": (0.0, 0.02),
-                "yaw": (-0.6, 0.6),
+                "yaw": (-1.0, 1.0),
             },
             "velocity_range": {
                 "x": (-0.2, 0.2),
@@ -259,6 +269,11 @@ def goalkeeper_env_cfg(
         ),
         "guard_position": RewardTermCfg(
             func=mdp.guard_position, weight=1.0, params={"std": 0.3, "depth": 0.4}
+        ),
+        # Broad version of the guard term: still pulls a keeper that is far out of position
+        # (the narrow one is flat beyond ~0.5 m).
+        "guard_area": RewardTermCfg(
+            func=mdp.guard_position, weight=0.5, params={"std": 1.0, "depth": 0.4}
         ),
         "face_field": RewardTermCfg(
             func=mdp.face_field, weight=0.5, params={"std": 0.5}

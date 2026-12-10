@@ -24,8 +24,10 @@ ACTOR_BLOCKS: tuple[tuple[str, int, object], ...] = (
     ("joint_vel", 22, "joints"),
     ("actions", 22, "joints"),
     ("command", 3, (1.0, -1.0, -1.0)),
-    # Goalkeeper extension.
-    ("ball", 2, (1.0, -1.0)),
+    # Goalkeeper extension: ball now + 3 history entries, then the localised goal pose
+    # [x, y, sin yaw, cos yaw, valid].
+    ("ball", 8, (1.0, -1.0) * 4),
+    ("goal_pose_localised", 5, (1.0, -1.0, -1.0, 1.0, 1.0)),
 )
 CRITIC_EXTRA_BLOCKS: tuple[tuple[str, int, object], ...] = (
     ("base_lin_vel", 3, (1.0, -1.0, 1.0)),

@@ -27,8 +27,9 @@ class HeadTrackerCfg:
     head_body_name: str = "Head_2"
     yaw_joint: str = "Head_Yaw"
     pitch_joint: str = "Head_Pitch"
-    yaw_limit: tuple[float, float] = (-1.0, 1.0)
-    pitch_limit: tuple[float, float] = (-0.3, 0.85)
+    # NUbots HardwareIO clamps BoosterHeadRot to these.
+    yaw_limit: tuple[float, float] = (-0.785, 0.785)
+    pitch_limit: tuple[float, float] = (-0.3, 1.0)
     max_rate: float = 4.0
     """Slew limit on the tracker setpoint (rad/s)."""
 

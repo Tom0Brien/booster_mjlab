@@ -10,6 +10,11 @@ Actor layout = the booster_mjlab velocity policy (75 floats, as deployed by NUbo
     [50:72] last action (raw network output)
     [72:75] velocity command [vx, vy, wz]   (always zero for the keeper)
     [75:77] ball xy in the robot heading frame / ball_obs_scale
+    [77:83] the same held ball measurement 5, 10 and 15 steps ago (0.1/0.2/0.3 s), each
+            expressed in the robot's *current* heading frame / ball_obs_scale
+    [83:88] robot pose in the goal frame from localisation: [x, y, sin yaw, cos yaw, valid]
+            (goal-line centre at the origin, +x out of the goal into the field); all zero
+            while not localised
 """
 
 from __future__ import annotations
@@ -63,7 +68,10 @@ class ball_position_camera:
     stale world-frame detection is expressed in the robot's *current* heading frame, i.e.
     deployment is expected to propagate it through odometry (see the kick contract).
 
-    Output is ``xy / scale`` clipped to ``[-clip, clip]``.
+    Output is ``xy / scale`` clipped to ``[-clip, clip]``. With ``history_steps`` (e.g.
+    ``(5, 10, 15)``) the held measurement of that many policy steps ago is appended for each
+    entry, also transformed with the *current* heading pose: deployment keeps a 50 Hz ring of
+    the held world-frame ball position and transforms every entry with the current ``Hrw``.
     """
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedRlEnv):
@@ -79,6 +87,11 @@ class ball_position_camera:
         )
         self._head = 0
         self._held = torch.zeros(self._n, 3, device=env.device)
+        hist = tuple(int(h) for h in p.get("history_steps", ()))
+        self._hist_steps = hist
+        self._hist_len = (max(hist) + 1) if hist else 1
+        self._hist = torch.zeros(self._n, self._hist_len, 3, device=env.device)
+        self._hist_head = 0
         self._lag = torch.zeros(self._n, dtype=torch.long, device=env.device)
         self._period = torch.ones(self._n, dtype=torch.long, device=env.device)
         self._phase = torch.zeros(self._n, dtype=torch.long, device=env.device)
@@ -117,6 +130,7 @@ class ball_position_camera:
         self._buf_pos[ids] = ball_w[ids, None, :]
         self._buf_vis[ids] = True
         self._held[ids] = ball_w[ids]
+        self._hist[ids] = ball_w[ids, None, :]
         self._needs_init[ids] = False
 
     def __call__(
@@ -134,6 +148,7 @@ class ball_position_camera:
         max_range: float = 8.0,
         noise_std: tuple[float, float] = (0.02, 0.03),
         enable_corruption: bool = True,
+        history_steps: tuple[int, ...] = (),
     ) -> torch.Tensor:
         robot: Entity = env.scene[robot_name]
         ball: Entity = env.scene[ball_name]
@@ -147,8 +162,13 @@ class ball_position_camera:
             self._pending_resample = None
 
         if not enable_corruption:
-            rel = _heading_frame(robot, ball_w - robot.data.root_link_pos_w)[:, :2]
-            return torch.clamp(rel / scale, -clip, clip)
+            # Critic: true ball now, plus the true ball at the history offsets.
+            if env.common_step_counter != self._last_step:
+                self._last_step = env.common_step_counter
+                self._hist_head = (self._hist_head + 1) % self._hist_len
+                self._hist[:, self._hist_head] = ball_w
+            self._init_reset_envs(ball_w)
+            return self._output(robot, ball_w, scale, clip)
 
         # Advance the sensor once per policy step (compute() can run more than once a step).
         if env.common_step_counter != self._last_step:
@@ -182,11 +202,151 @@ class ball_position_camera:
             kept = torch.rand(self._n, device=self._device) >= dropout_prob
             update = frame & cand_vis & kept
             self._held = torch.where(update[:, None], cand_pos, self._held)
+            self._hist_head = (self._hist_head + 1) % self._hist_len
+            self._hist[:, self._hist_head] = self._held
         else:
             self._init_reset_envs(ball_w)
 
-        rel = _heading_frame(robot, self._held - robot.data.root_link_pos_w)[:, :2]
-        return torch.clamp(rel / scale, -clip, clip)
+        return self._output(robot, self._held, scale, clip)
+
+    def _output(
+        self, robot: Entity, now_w: torch.Tensor, scale: float, clip: float
+    ) -> torch.Tensor:
+        base = robot.data.root_link_pos_w
+        parts = [_heading_frame(robot, now_w - base)[:, :2]]
+        for h in self._hist_steps:
+            past = self._hist[:, (self._hist_head - h) % self._hist_len]
+            parts.append(_heading_frame(robot, past - base)[:, :2])
+        return torch.clamp(torch.cat(parts, dim=-1) / scale, -clip, clip)
+
+
+##
+# Localisation model.
+##
+
+
+class goal_pose_localised:
+    """Robot pose in the goal frame as field localisation would report it.
+
+    Output ``[x, y, sin yaw, cos yaw, valid]``: goal-line centre at the origin, +x out of the
+    goal into the field (so ``x`` is the distance in front of the goal line). Models, per
+    environment:
+
+    * **update rate**: a new estimate every ``round(policy_hz / hz)`` steps, held in between;
+    * **bias**: a per-episode xy and yaw offset (what a localiser converges to);
+    * **noise**: Gaussian per update;
+    * **lost**: stretches where the localiser is not localised; the output is all zero then
+      (deployment: ``Field.localised == false``). Episodes start lost with ``start_lost_prob``;
+      a lost stretch begins each step with ``lost_rate * dt`` and lasts ``lost_duration_s``.
+
+    With ``enable_corruption=False`` (critic) it returns the true pose with ``valid = 1``.
+    """
+
+    def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedRlEnv):
+        n, dev = env.num_envs, env.device
+        self._n, self._device = n, dev
+        self._held = torch.zeros(n, 5, device=dev)
+        self._bias = torch.zeros(n, 3, device=dev)
+        self._period = torch.ones(n, dtype=torch.long, device=dev)
+        self._phase = torch.zeros(n, dtype=torch.long, device=dev)
+        self._lost_left = torch.zeros(n, device=dev)
+        self._needs_init = torch.ones(n, dtype=torch.bool, device=dev)
+        self._last_step = -1
+
+    def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+        if env_ids is None or isinstance(env_ids, slice):
+            env_ids = torch.arange(self._n, device=self._device)
+        self._needs_init[env_ids] = True
+
+    def _true_pose(
+        self, env: ManagerBasedRlEnv, robot: Entity, goal_x: float
+    ) -> torch.Tensor:
+        pos = robot.data.root_link_pos_w - env.scene.env_origins
+        yaw = robot.data.heading_w
+        return torch.stack([pos[:, 0] - goal_x, pos[:, 1], yaw], dim=-1)
+
+    def __call__(
+        self,
+        env: ManagerBasedRlEnv,
+        robot_name: str = "robot",
+        goal_x: float = 0.0,
+        hz: tuple[float, float] = (5.0, 10.0),
+        bias_std: tuple[float, float] = (0.08, 0.06),
+        noise_std: tuple[float, float] = (0.03, 0.03),
+        start_lost_prob: float = 0.15,
+        lost_rate: float = 0.05,
+        lost_duration_s: tuple[float, float] = (0.5, 4.0),
+        enable_corruption: bool = True,
+    ) -> torch.Tensor:
+        robot: Entity = env.scene[robot_name]
+        true = self._true_pose(env, robot, goal_x)
+        if not enable_corruption:
+            return torch.stack(
+                [
+                    true[:, 0],
+                    true[:, 1],
+                    torch.sin(true[:, 2]),
+                    torch.cos(true[:, 2]),
+                    torch.ones_like(true[:, 0]),
+                ],
+                dim=-1,
+            )
+        if env.common_step_counter == self._last_step and not bool(
+            self._needs_init.any()
+        ):
+            return self._held
+        self._last_step = env.common_step_counter
+        dt = env.step_dt
+
+        if bool(self._needs_init.any()):
+            ids = self._needs_init.nonzero().squeeze(-1)
+            k = len(ids)
+            rate = torch.empty(k, device=self._device).uniform_(*hz)
+            period = torch.clamp(torch.round((1.0 / dt) / rate), min=1).long()
+            self._period[ids] = period
+            self._phase[ids] = (torch.rand(k, device=self._device) * period).long()
+            b = torch.randn(k, 3, device=self._device)
+            b[:, :2] *= bias_std[0]
+            b[:, 2] *= bias_std[1]
+            self._bias[ids] = b
+            start_lost = torch.rand(k, device=self._device) < start_lost_prob
+            dur = torch.empty(k, device=self._device).uniform_(*lost_duration_s)
+            self._lost_left[ids] = torch.where(start_lost, dur, torch.zeros_like(dur))
+            self._held[ids] = 0.0
+            self._needs_init[ids] = False
+
+        # Lost stretches.
+        self._lost_left = (self._lost_left - dt).clamp(min=0.0)
+        begin = (self._lost_left <= 0.0) & (
+            torch.rand(self._n, device=self._device) < lost_rate * dt
+        )
+        dur = torch.empty(self._n, device=self._device).uniform_(*lost_duration_s)
+        self._lost_left = torch.where(begin, dur, self._lost_left)
+        lost = self._lost_left > 0.0
+
+        frame = (env.episode_length_buf + self._phase) % self._period == 0
+        noise = torch.randn(self._n, 3, device=self._device)
+        noise[:, :2] *= noise_std[0]
+        noise[:, 2] *= noise_std[1]
+        est = true + self._bias + noise
+        new = torch.stack(
+            [
+                est[:, 0],
+                est[:, 1],
+                torch.sin(est[:, 2]),
+                torch.cos(est[:, 2]),
+                torch.ones_like(est[:, 0]),
+            ],
+            dim=-1,
+        )
+        # A fresh estimate as soon as localisation comes back, then at the update rate.
+        was_lost = self._held[:, 4] < 0.5
+        update = (frame | was_lost) & ~lost
+        self._held = torch.where(update[:, None], new, self._held)
+        self._held = torch.where(
+            lost[:, None], torch.zeros_like(self._held), self._held
+        )
+        return self._held
 
 
 ##

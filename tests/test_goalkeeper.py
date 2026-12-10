@@ -39,8 +39,9 @@ def _resolve(table: dict[str, float], default: float = 0.0) -> list[float]:
 
 
 def test_layout_dims():
-    assert ACTOR_DIM == 77
-    assert CRITIC_DIM == 96
+    # 75 walk + 8 ball (now + 3 history) + 5 localised goal pose.
+    assert ACTOR_DIM == 88
+    assert CRITIC_DIM == 107
 
 
 def test_mirror_is_an_involution():
@@ -58,7 +59,10 @@ def test_mirror_matches_walk_training_mirror():
     obs = torch.randn(32, ACTOR_DIM)
     ours = flip_actor_obs(obs)
     assert torch.allclose(ours[:, :75], flip_k1_policy_obs_left_right(obs[:, :75]))
-    assert torch.allclose(ours[:, 75:], obs[:, 75:] * torch.tensor([1.0, -1.0]))
+    ball_signs = torch.tensor([1.0, -1.0] * 4)
+    assert torch.allclose(ours[:, 75:83], obs[:, 75:83] * ball_signs)
+    pose_signs = torch.tensor([1.0, -1.0, -1.0, 1.0, 1.0])  # x, y, sin, cos, valid
+    assert torch.allclose(ours[:, 83:88], obs[:, 83:88] * pose_signs)
 
 
 def test_action_scale_and_pose_match_deployment():
