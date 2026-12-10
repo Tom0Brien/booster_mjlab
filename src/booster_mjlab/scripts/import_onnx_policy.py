@@ -151,17 +151,30 @@ def widen_pt(src: Path, extra_obs: int, init_std: float | None) -> dict:
     }
 
 
-def verify_against_onnx(actor, onnx_path: Path, extra_obs: int, n: int = 256) -> float:
-    import onnxruntime as ort
+def _onnx_runner(onnx_path: Path):
+    """Return ``(input_dim, run)``: onnxruntime if installed, else onnx's evaluator."""
+    try:
+        import onnxruntime as ort
 
-    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    inp = sess.get_inputs()[0]
-    base_dim = inp.shape[1]
+        sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        inp = sess.get_inputs()[0]
+        return int(inp.shape[1]), lambda x: sess.run(None, {inp.name: x})[0]
+    except ImportError:
+        import onnx
+        from onnx.reference import ReferenceEvaluator
+
+        model = onnx.load(str(onnx_path))
+        inp = model.graph.input[0]
+        dim = inp.type.tensor_type.shape.dim[1].dim_value
+        evaluator = ReferenceEvaluator(model)
+        return int(dim), lambda x: evaluator.run(None, {inp.name: x})[0]
+
+
+def verify_against_onnx(actor, onnx_path: Path, extra_obs: int, n: int = 256) -> float:
+    base_dim, run = _onnx_runner(onnx_path)
     rng = np.random.default_rng(0)
     obs = rng.standard_normal((n, base_dim)).astype(np.float32)
-    ref = np.concatenate(
-        [sess.run(None, {inp.name: obs[i : i + 1]})[0] for i in range(n)]
-    )
+    ref = np.concatenate([run(obs[i : i + 1]) for i in range(n)])
     extra = rng.standard_normal((n, extra_obs)).astype(np.float32) * 3.0
     x = torch.from_numpy(np.concatenate([obs, extra], 1))
     actor.eval()
