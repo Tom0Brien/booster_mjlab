@@ -48,8 +48,8 @@ failures). The four goals conceded by `model_1400` with ground truth were all 3.
   plus 3 held past measurements, goal pose + valid flag). Stopped at model_2000.
 - v4 (`2026-12-11_02-36-47`, from v3 model_2000): adds phantom-ball false positives (1%/camera frame,
   held 1–10 frames) and localisation dropouts of 0.5–12 s to the actor only. Training save rate plateaued
-  at ~0.76 at curriculum level 3 (v3 reached ~0.86 with the easier obs). v4 was still training at
-  05:15 (iteration ~1650 of 6000, PID 950972); stop it if the GPU is wanted, it is not improving.
+  at ~0.76 at curriculum level 3 (v3 reached ~0.86 with the easier obs). v4 was stopped at
+  model_4000; it had not improved since about iteration 1100.
 
 ## Commits
 
@@ -72,12 +72,11 @@ Nothing has been pushed.
 
 ## Open issues, roughly in priority order
 
-0. **Next step suggestion:** fix perception before more policy work. The policy with ground truth is good;
-   making the training noise harsher (v4) lowered the save rate with the real ball.
-1. **Localisation from the goal.** FieldLocalisationNLopt in `keepervision` keeps failing its cost
-   threshold and resetting, with or without the NUSim field dimensions (`nusim_m` preset). Worth checking
-   whether this is NUSim-specific (field line rendering, camera intrinsics) or also happens on the real
-   field, before changing the policy.
+0. **Decision:** don't compensate for localisation in the policy. Localisation is being fixed on the SRIF
+   branch. The policy with ground truth is good, and harsher training noise (v4) lowered the save rate with
+   the real ball. Future runs build on v3, with no long localisation dropouts.
+1. **Localisation from the goal** (being fixed on the SRIF branch). FieldLocalisationNLopt in `keepervision`
+   keeps failing its cost threshold and resetting. Re-run `nusim/keepervision` once SRIF lands.
 2. **Yolo false ball near the penalty mark** in NUSim, and the Yolo CPU detection rate is unmeasured
    (Yolo runs on CPU in the overrides because the TensorRT engine build stalled startup while training
    used the GPU). Try `device: gpu` once the engine is cached, and measure the Ball message rate.
