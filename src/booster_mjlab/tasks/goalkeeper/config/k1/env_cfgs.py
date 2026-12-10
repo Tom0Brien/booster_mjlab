@@ -165,15 +165,32 @@ def goalkeeper_env_cfg(
         "noise_std": (0.02, 0.03),
         "history_steps": (5, 10, 15),
     }
+    # Detector false positives (phantom balls, ~one every 5 s, up to 0.5 s each): only the actor's
+    # copy is corrupted, the critic keeps the true ball.
+    actor_ball_params = {
+        **ball_obs_params,
+        "false_positive_prob": 0.01,
+        "false_positive_box": ((0.5, 5.0), (-2.5, 2.5)),
+        "false_positive_frames": (1, 10),
+    }
     walk_terms = cfg.observations["actor"].terms
     actor = {name: walk_terms[name] for name in _WALK_ACTOR_TERMS}
     actor["command"] = ObservationTermCfg(func=mdp.zero_command)
     actor["ball"] = ObservationTermCfg(
         func=mdp.ball_position_camera,
-        params={**ball_obs_params, "enable_corruption": not play},
+        params={**actor_ball_params, "enable_corruption": not play},
     )
+    # Localisation drops out for long stretches too (v3 in NUSim with real perception never
+    # localised from the goal, and wandered): lost at the start of a quarter of episodes, and
+    # lost stretches of up to 12 s.
     actor["goal_pose_localised"] = ObservationTermCfg(
-        func=mdp.goal_pose_localised, params={"enable_corruption": not play}
+        func=mdp.goal_pose_localised,
+        params={
+            "enable_corruption": not play,
+            "start_lost_prob": 0.25,
+            "lost_rate": 0.03,
+            "lost_duration_s": (0.5, 12.0),
+        },
     )
     critic = {
         **{

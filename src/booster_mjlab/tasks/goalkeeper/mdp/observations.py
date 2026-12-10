@@ -62,7 +62,11 @@ class ball_position_camera:
     * **field of view / range**: no detection unless the ball is inside the head camera's
       frustum (``fov_half_angles`` about the ``Head_2`` +x axis) and within ``max_range``;
     * **dropout**: an in-view detection is still missed with ``dropout_prob``;
-    * **noise**: Gaussian position noise, ``noise_std[0] + noise_std[1] * distance``.
+    * **noise**: Gaussian position noise, ``noise_std[0] + noise_std[1] * distance``;
+    * **false positives**: on a camera frame, with ``false_positive_prob`` the detector reports a
+      phantom ball instead, uniform in ``false_positive_box`` (x and y ranges in the robot heading
+      frame), whether or not the real ball is visible. A phantom lasts ``false_positive_frames``
+      camera frames, as a tracker would keep it alive.
 
     Missed frames hold the last detection, which is what deployment should do as well. The
     stale world-frame detection is expressed in the robot's *current* heading frame, i.e.
@@ -121,6 +125,8 @@ class ball_position_camera:
             env_ids = torch.arange(self._n, device=self._device)
         self._needs_init[env_ids] = True
         self._pending_resample = env_ids
+        if hasattr(self, "_phantom_left"):
+            self._phantom_left[env_ids] = 0
 
     def _init_reset_envs(self, ball_w: torch.Tensor) -> None:
         """Freshly reset envs start with a full, truthful buffer (ball seen at reset)."""
@@ -149,6 +155,9 @@ class ball_position_camera:
         noise_std: tuple[float, float] = (0.02, 0.03),
         enable_corruption: bool = True,
         history_steps: tuple[int, ...] = (),
+        false_positive_prob: float = 0.0,
+        false_positive_box: tuple[tuple[float, float], tuple[float, float]] = ((0.5, 5.0), (-2.5, 2.5)),
+        false_positive_frames: tuple[int, int] = (1, 10),
     ) -> torch.Tensor:
         robot: Entity = env.scene[robot_name]
         ball: Entity = env.scene[ball_name]
@@ -202,12 +211,37 @@ class ball_position_camera:
             kept = torch.rand(self._n, device=self._device) >= dropout_prob
             update = frame & cand_vis & kept
             self._held = torch.where(update[:, None], cand_pos, self._held)
+            if false_positive_prob > 0.0:
+                self._phantom_step(robot, frame, false_positive_prob, false_positive_box, false_positive_frames)
             self._hist_head = (self._hist_head + 1) % self._hist_len
             self._hist[:, self._hist_head] = self._held
         else:
             self._init_reset_envs(ball_w)
 
         return self._output(robot, self._held, scale, clip)
+
+    def _phantom_step(self, robot, frame, prob, box, frames) -> None:
+        """Replace the held detection with a phantom ball on frames where one is alive."""
+        if not hasattr(self, "_phantom_left"):
+            self._phantom_left = torch.zeros(self._n, dtype=torch.long, device=self._device)
+            self._phantom_w = torch.zeros(self._n, 3, device=self._device)
+        start = frame & (self._phantom_left <= 0) & (torch.rand(self._n, device=self._device) < prob)
+        if bool(start.any()):
+            q = robot.data.root_link_quat_w
+            yaw = torch.atan2(2 * (q[:, 0] * q[:, 3] + q[:, 1] * q[:, 2]), 1 - 2 * (q[:, 2] ** 2 + q[:, 3] ** 2))
+            dx = torch.empty(self._n, device=self._device).uniform_(*box[0])
+            dy = torch.empty(self._n, device=self._device).uniform_(*box[1])
+            base = robot.data.root_link_pos_w
+            pw = base.clone()
+            pw[:, 0] += torch.cos(yaw) * dx - torch.sin(yaw) * dy
+            pw[:, 1] += torch.sin(yaw) * dx + torch.cos(yaw) * dy
+            pw[:, 2] = self._held[:, 2]
+            n_frames = torch.randint(int(frames[0]), int(frames[1]) + 1, (self._n,), device=self._device)
+            self._phantom_w = torch.where(start[:, None], pw, self._phantom_w)
+            self._phantom_left = torch.where(start, n_frames, self._phantom_left)
+        active = frame & (self._phantom_left > 0)
+        self._held = torch.where(active[:, None], self._phantom_w, self._held)
+        self._phantom_left = self._phantom_left - active.long()
 
     def _output(
         self, robot: Entity, now_w: torch.Tensor, scale: float, clip: float
