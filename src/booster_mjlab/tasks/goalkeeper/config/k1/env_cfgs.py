@@ -180,17 +180,10 @@ def goalkeeper_env_cfg(
         func=mdp.ball_position_camera,
         params={**actor_ball_params, "enable_corruption": not play},
     )
-    # Localisation drops out for long stretches too (v3 in NUSim with real perception never
-    # localised from the goal, and wandered): lost at the start of a quarter of episodes, and
-    # lost stretches of up to 12 s.
+    # Default localisation noise and short losses only: NUbots localisation is being fixed on its side
+    # (SRIF), so the policy does not try to cope with long localisation failures.
     actor["goal_pose_localised"] = ObservationTermCfg(
-        func=mdp.goal_pose_localised,
-        params={
-            "enable_corruption": not play,
-            "start_lost_prob": 0.25,
-            "lost_rate": 0.03,
-            "lost_duration_s": (0.5, 12.0),
-        },
+        func=mdp.goal_pose_localised, params={"enable_corruption": not play}
     )
     critic = {
         **{
