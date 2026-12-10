@@ -331,8 +331,10 @@ def goalkeeper_env_cfg(
         "fell_over": TerminationTermCfg(
             func=vel_mdp.bad_orientation, params={"limit_angle": math.radians(50.0)}
         ),
+        # Above the 0.35 m "fallen" height of the Booster fall state (and NUSim's copy of it): a lunge
+        # below it triggers the get-up on the robot, so it must count as a fall here too.
         "base_too_low": TerminationTermCfg(
-            func=vel_mdp.root_height_below_minimum, params={"minimum_height": 0.32}
+            func=vel_mdp.root_height_below_minimum, params={"minimum_height": 0.36}
         ),
         "illegal_contact": TerminationTermCfg(
             func=vel_mdp.illegal_contact,

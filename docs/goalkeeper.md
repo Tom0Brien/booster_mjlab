@@ -162,4 +162,6 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   0.44 m, and it sometimes backed into the goal.
 * **v3** (from v2 `model_800` widened by 11 inputs): ball history and the localised goal pose in
   the actor, 40 s episodes, wider spawn (walk back into goal), `guard_area` reward, the LARGE goal
-  (2.65 m), head limits from HardwareIO. The curriculum restarts at level 0.
+  (2.65 m), head limits from HardwareIO, `base_too_low` raised from 0.32 to 0.36 m (the robot's
+  fall state says fallen below 0.35 m; v2 lunged under it in NUSim and set off get-ups). The
+  curriculum restarts at level 0.
