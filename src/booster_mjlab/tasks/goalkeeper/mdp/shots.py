@@ -9,7 +9,8 @@ towards +x (all env origins are at zero, see the env cfg). Each shot:
    ball *arrives* at ``arrival_speed`` given the ball's rolling resistance.
 
 Targets are drawn from ``target_spread`` times the goal half-width, so some shots go wide;
-only on-target shots earn save/concede outcomes.
+only on-target shots earn save/concede outcomes. A save needs the keeper to touch the ball: an
+on-target shot that stops short or ends untouched is counted as ``stopped`` and earns nothing.
 
 The command tensor is ``[predicted crossing y, time to goal line, in flight, on target]`` and is
 only used by the critic. Outcomes are evaluated lazily, once per env step, by whichever reward
@@ -71,8 +72,11 @@ class ShotCommandCfg(CommandTermCfg):
 class ShotOutcomes:
     conceded: torch.Tensor
     saved: torch.Tensor
+    """On-target shot resolved without a goal after the keeper touched the ball."""
     touched: torch.Tensor
     """First robot-ball contact of an on-target shot, this step."""
+    stopped: torch.Tensor
+    """On-target shot resolved without a goal or a touch (stopped short, ran out of time)."""
 
 
 class ShotCommand(CommandTerm):
@@ -97,9 +101,23 @@ class ShotCommand(CommandTerm):
             conceded=torch.zeros(n, dtype=torch.bool, device=dev),
             saved=torch.zeros(n, dtype=torch.bool, device=dev),
             touched=torch.zeros(n, dtype=torch.bool, device=dev),
+            stopped=torch.zeros(n, dtype=torch.bool, device=dev),
         )
-        for k in ("shots", "on_target", "conceded", "saved", "touched"):
+        for k in ("shots", "on_target", "conceded", "saved", "touched", "stopped"):
             self.metrics[k] = torch.zeros(n, device=dev)
+        # Running totals over all envs since the curriculum last read them.
+        self.window_saved = torch.zeros((), device=dev)
+        self.window_conceded = torch.zeros((), device=dev)
+        self.curriculum_level = 0
+        self.curriculum_level_step = 0
+        self.last_save_rate = float("nan")
+
+    def pop_window(self) -> tuple[float, float]:
+        """Return and clear (saves, goals conceded) summed over envs since the last call."""
+        saved, conceded = float(self.window_saved), float(self.window_conceded)
+        self.window_saved.zero_()
+        self.window_conceded.zero_()
+        return saved, conceded
 
     # ------------------------------------------------------------------ API
 
@@ -254,16 +272,21 @@ class ShotCommand(CommandTerm):
                 | (self._flight_time > cfg.max_flight_time)
             )
         )
-        saved = resolved & self._on_target
+        saved = resolved & self._on_target & self._touched
+        stopped = resolved & self._on_target & ~self._touched
 
         self._active = active & ~(conceded | resolved)
         self._outcomes.conceded = conceded
         self._outcomes.saved = saved
         self._outcomes.touched = touched_now & self._on_target
+        self._outcomes.stopped = stopped
 
         self.metrics["conceded"] += conceded.float()
         self.metrics["saved"] += saved.float()
         self.metrics["touched"] += self._outcomes.touched.float()
+        self.metrics["stopped"] += stopped.float()
+        self.window_saved += saved.sum()
+        self.window_conceded += conceded.sum()
 
     def _update_metrics(self) -> None:
         # Metrics are accumulated as counts over the episode; reset() reports their means.

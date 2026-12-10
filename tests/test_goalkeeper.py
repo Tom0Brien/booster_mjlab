@@ -66,3 +66,44 @@ def test_action_scale_and_pose_match_deployment():
         assert abs(a - b) < 1e-6, (a, b)
     for a, b in zip(_resolve(HOME_KEYFRAME.joint_pos), DEPLOYED_DEFAULT_POSE):
         assert abs(a - b) < 1e-6, (a, b)
+
+
+def test_curriculum_advances_on_save_rate():
+    import types
+
+    import torch
+
+    from booster_mjlab.tasks.goalkeeper.mdp import curriculum as cur
+    from booster_mjlab.tasks.goalkeeper.mdp.shots import ShotCommand, ShotCommandCfg
+
+    term = ShotCommand.__new__(ShotCommand)
+    term.cfg = ShotCommandCfg(resampling_time_range=(4.5, 6.0))
+    term.window_saved = torch.zeros(())
+    term.window_conceded = torch.zeros(())
+    term.curriculum_level = 0
+    term.curriculum_level_step = 0
+    term.last_save_rate = float("nan")
+    env = types.SimpleNamespace(
+        common_step_counter=0,
+        command_manager=types.SimpleNamespace(get_term=lambda name: term),
+    )
+    stages = [{}, {"distance": (2.0, 5.0)}, {"target_spread": 1.2}]
+    kw = dict(
+        stages=stages, advance_save_rate=0.65, min_contested=100, min_steps_per_level=10
+    )
+
+    def run(step, saved, conceded):
+        env.common_step_counter = step
+        term.window_saved += saved
+        term.window_conceded += conceded
+        return cur.shot_difficulty(env, None, "shot", **kw)
+
+    assert run(0, 0, 0)["level"] == 0
+    assert run(5, 90, 10)["level"] == 0  # enough shots, too soon on the level
+    out = run(20, 0, 0)  # judged: 90 % saved
+    assert out["level"] == 1 and term.cfg.ranges.distance == (2.0, 5.0)
+    assert run(40, 50, 50)["level"] == 1  # 50 %: stays, tally restarts
+    assert float(term.window_saved) == 0.0
+    assert run(60, 80, 20)["level"] == 2
+    assert term.cfg.ranges.target_spread == 1.2
+    assert run(100, 100, 0)["level"] == 2  # no stage past the last

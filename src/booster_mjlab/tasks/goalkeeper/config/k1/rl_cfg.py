@@ -16,7 +16,9 @@ def goalkeeper_runner_cfg(symmetric: bool = True) -> GoalkeeperRunnerCfg:
             distribution_cfg={
                 "class_name": "rsl_rl.modules.distribution:GaussianDistribution",
                 "init_std": 0.2,
-                "std_range": (0.05, 1.0),
+                # Capped: in the first run the std kept growing (0.2 -> 0.5) after the save
+                # rate had stopped improving.
+                "std_range": (0.05, 0.35),
             },
         ),
         critic=RslRlModelCfg(
@@ -29,7 +31,7 @@ def goalkeeper_runner_cfg(symmetric: bool = True) -> GoalkeeperRunnerCfg:
             value_loss_coef=1.0,
             use_clipped_value_loss=True,
             clip_param=0.2,
-            entropy_coef=0.002,
+            entropy_coef=0.001,
             num_learning_epochs=5,
             num_mini_batches=4,
             # Fine-tuning: a tenth of the from-scratch rate, KL-adapted.

@@ -77,12 +77,23 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   randomisation, elliptic friction cone.
 * Shots: the ball is placed 2–6 m out at ±30–60°, held 0.3–1.5 s, then rolled at a point on the
   goal line. The launch speed is chosen so the ball *arrives* at 0.5–3.5 m/s given the
-  rolling resistance. Wide shots are part of the mix and earn nothing. A step-based
-  curriculum raises the difficulty.
-* Rewards: −200 goal conceded, +100 save, +50 first touch, dense lateral alignment with the
+  rolling resistance. Wide shots are part of the mix and earn nothing.
+* Outcomes: a **save** needs a touch: an on-target shot that ends without a goal after the
+  keeper touched the ball. An untouched on-target shot that stops short or times out is
+  `stopped` and earns nothing (with randomised rolling resistance, long slow shots often stop
+  before the line on their own).
+* Curriculum: four stages of distance, angle, speed and spread. A stage is judged every 10k
+  contested shots (saves + goals, about 45 iterations at 4096 envs), at most once per 200
+  iterations, and advances when the save rate saves / (saves + goals) reaches 65 %. Logged as
+  `Curriculum/shot_difficulty/{level,save_rate}`.
+* Rewards (weights before the 0.02 dt scaling): −500 goal conceded, +400 save, +100 first
+  touch, so outcomes outweigh the shaping (~2–4 per shot): dense lateral alignment with the
   predicted crossing point during a shot, an angle-narrowing guard position between shots,
-  facing the field, plus regularisers. Falling ends the episode with −200; the terminations
-  are tilt > 50°, base below 0.32 m and any non-foot ground contact.
+  facing the field, plus regularisers. Falling ends the episode with −1000, costing more than
+  a goal; the terminations are tilt > 50°, base below 0.32 m and any non-foot ground contact.
+* PPO: action std capped at 0.35, entropy coefficient 0.001. In the first run the std grew
+  from 0.2 to 0.5 after the save rate stopped improving. `--agent.init-checkpoint` resets the
+  std to `init_std` (a loaded std above the cap would sit at the clamp with zero gradient).
 * Robot domain randomisation (pushes, friction, gains, encoder bias, inertia) is inherited
   from the walk's training env.
 
@@ -103,3 +114,13 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   the keeper can only infer where the goal is from where the ball is.
 * AMP: the walk was trained with an AMP style reward; fine-tuning uses plain PPO with
   regularisers. If the gait degrades, the AMP runner can be added back.
+
+## Run history
+
+* **v1** (`2026-12-10_18-45-33`, from the imported walk, stopped at 2700): iteration-based
+  curriculum, saves counted without a touch. Real learning began around iteration 850. Best
+  checkpoint `model_2200` (level 2: 24 % conceded, touches on 52 % of on-target shots, no early
+  terminations); flat after ~2000 while the std kept growing. From level 2 on, about a third of
+  the reported saves were shots that stopped short.
+* **v2** (`2026-12-10_22-05-23`, from v1 `model_2200`): touch-required saves, outcome-heavy
+  rewards, save-rate curriculum, std cap.

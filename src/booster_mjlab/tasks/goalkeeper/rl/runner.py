@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -27,6 +28,10 @@ class GoalkeeperRunnerCfg(RslRlOnPolicyRunnerCfg):
     """Checkpoint to initialise the actor (and critic, if compatible) from."""
     actor_warmup_iterations: int = 300
     """PPO updates with a frozen actor at the start of training (critic warm-up)."""
+    reset_init_std: bool = True
+    """Reset the action std to the configured ``init_std`` after loading ``init_checkpoint``.
+
+    A loaded std above ``std_range`` would sit at the clamp with zero gradient forever."""
 
 
 class GoalkeeperOnPolicyRunner(BoosterOnPolicyRunner):
@@ -46,6 +51,17 @@ class GoalkeeperOnPolicyRunner(BoosterOnPolicyRunner):
         actor = self.alg._raw_actor
         actor.load_state_dict(ckpt["actor_state_dict"], strict=True)
         print(f"[INFO] Initialised actor from {path}")
+        if self.cfg.get("reset_init_std", True):
+            dist = actor.distribution
+            init_std = float(
+                self.cfg["actor"].get("distribution_cfg", {}).get("init_std", 0.2)
+            )
+            with torch.no_grad():
+                if getattr(dist, "std_type", "scalar") == "log":
+                    dist.log_std_param.fill_(math.log(init_std))
+                else:
+                    dist.std_param.fill_(init_std)
+            print(f"[INFO] Reset action std to {init_std}")
         critic_sd = ckpt.get("critic_state_dict")
         if critic_sd is not None:
             own = self.alg._raw_critic.state_dict()

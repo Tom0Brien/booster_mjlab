@@ -248,10 +248,11 @@ def goalkeeper_env_cfg(
     # Rewards.
     ##
     cfg.rewards = {
-        # Outcomes.
-        "goal_conceded": RewardTermCfg(func=mdp.goal_conceded, weight=-200.0),
-        "shot_saved": RewardTermCfg(func=mdp.shot_saved, weight=100.0),
-        "ball_touched": RewardTermCfg(func=mdp.ball_touched, weight=50.0),
+        # Outcomes. Weights are scaled by dt = 0.02: a save is worth +8, a touch +2 and a goal
+        # -10, against ~2-4 per shot from the shaping terms below, so outcomes dominate.
+        "goal_conceded": RewardTermCfg(func=mdp.goal_conceded, weight=-500.0),
+        "shot_saved": RewardTermCfg(func=mdp.shot_saved, weight=400.0),
+        "ball_touched": RewardTermCfg(func=mdp.ball_touched, weight=100.0),
         # Shaping.
         "intercept_alignment": RewardTermCfg(
             func=mdp.intercept_alignment, weight=2.0, params={"std": 0.25}
@@ -264,7 +265,8 @@ def goalkeeper_env_cfg(
         ),
         "alive": RewardTermCfg(func=vel_mdp.is_alive, weight=0.5),
         # Staying on its feet.
-        "terminated": RewardTermCfg(func=vel_mdp.is_terminated, weight=-200.0),
+        # -20 after dt scaling: falling must cost more than conceding a goal.
+        "terminated": RewardTermCfg(func=vel_mdp.is_terminated, weight=-1000.0),
         "flat_orientation": RewardTermCfg(
             func=vel_mdp.flat_orientation_l2, weight=-1.0
         ),
@@ -324,7 +326,9 @@ def goalkeeper_env_cfg(
     }
 
     ##
-    # Curriculum (env steps; 24 steps per PPO iteration).
+    # Curriculum: advance a stage once the save rate (saves / (saves + goals)) reaches
+    # ``advance_save_rate``; judged every ``min_contested`` contested shots (~45 iterations
+    # at 4096 envs), at most once per ``min_steps_per_level`` env steps (24 per iteration).
     ##
     it = 24
     cfg.curriculum = {
@@ -332,24 +336,24 @@ def goalkeeper_env_cfg(
             func=mdp.shot_difficulty,
             params={
                 "command_name": "shot",
+                "advance_save_rate": 0.65,
+                "min_contested": 10_000,
+                "min_steps_per_level": 200 * it,
                 "stages": [
-                    {"step": 0},
+                    {},
                     {
-                        "step": 500 * it,
                         "distance": (2.0, 5.0),
                         "angle": (-math.radians(45.0), math.radians(45.0)),
                         "arrival_speed": (0.5, 1.75),
                         "target_spread": 1.0,
                     },
                     {
-                        "step": 1500 * it,
                         "distance": (2.0, 6.0),
                         "angle": (-math.radians(60.0), math.radians(60.0)),
                         "arrival_speed": (0.75, 2.5),
                         "target_spread": 1.2,
                     },
                     {
-                        "step": 3000 * it,
                         "arrival_speed": (1.0, 3.5),
                         "hold_time": (0.3, 1.2),
                     },
