@@ -30,9 +30,10 @@ scratch. For the first `--agent.actor-warmup-iterations` (default 300) PPO updat
 critic learns: the actor is frozen and the learning rate is held, so the walk is not damaged by
 an untrained value function.
 
-## Interface (what `skill::Walk` would run)
+## Interface (what NUbots `skill::Keep` runs)
 
-The keeper keeps the walk's 75-float layout and appends the ball:
+The keeper keeps the walk's 75-float layout and appends the ball, its recent history and the
+robot's pose relative to its goal (88 inputs since v3):
 
 | Offset | Size | Field | Notes |
 |---|---|---|---|
@@ -42,21 +43,51 @@ The keeper keeps the walk's 75-float layout and appends the ball:
 | 28 | 22 | `dq` | |
 | 50 | 22 | last action | raw network output |
 | 72 | 3 | velocity command | **always zero** for the keeper |
-| 75 | 2 | ball `[x, y]` in the robot heading frame, **/ 3.0 m, clipped to ±2** | position only; hold the last value when the ball isn't detected |
+| 75 | 2 | ball `[x, y]` in the robot heading frame, **/ 3.0 m, clipped to ±2** | held between detections |
+| 77 | 6 | the held ball 5, 10, 15 ticks ago (0.1/0.2/0.3 s), each in the *current* heading frame | same scale and clip |
+| 83 | 5 | robot pose in the goal frame `[x, y, sin yaw, cos yaw, valid]` | origin at the goal-line centre, +x into the field; all zero while not localised |
 
 Actions, gains, default pose and action scale are unchanged from `Walk.yaml`; the tests check
 this. The head follows the `head.policy_controlled: false` path: the policy's head outputs are
-ignored and a scripted tracker points the camera at the ball, slew-limited to 4 rad/s, with
-`head.kp` / `head.kd` = 10 / 0.5. The export is the stock booster_mjlab one: `obs` `[1, 77]` →
-`actions` `[1, 22]` with the same metadata keys, so `skill::Walk` needs only `obs` widened
-by the ball term.
+ignored and a scripted tracker points the camera at the ball (yaw ±0.785, pitch −0.3…1.0 as
+HardwareIO clamps them), with `head.kp` / `head.kd` = 10 / 0.5.
+
+Export a checkpoint for NUbots with
+
+```sh
+uv run python -m booster_mjlab.scripts.export_goalkeeper_onnx <run>/model_N.pt k1_goalkeeper.onnx
+```
+
+It writes the stock graph (`obs` `[1, 88]` → `actions` `[1, 22]`, normaliser included) and
+metadata, plus `goalkeeper_obs_layout`. Copy it to `module/skill/Keep/data/` in NUbots.
 
 ### What deployment must match
 
 * **Ball frame.** Yaw-only heading frame of the trunk, origin at the trunk. A stale detection
-  is carried into the *current* frame through odometry; the simulation does the same.
+  is carried into the *current* frame through odometry; the history entries are the *held*
+  world positions from 5/10/15 ticks ago, moved through the current odometry, as in the sim.
 * **Missed detections.** Hold the last value; do not zero or extrapolate it.
+* **Goal pose.** From localisation (`Field.Hfw`, NUbots +x points into our goal): `x = L/2 − x_f`,
+  `y = −y_f`, `yaw = yaw_f + π`. Zero all five inputs when not localised; training drops the pose
+  the same way (lost at start 15 % of episodes, 0.05 /s lost events of 0.5–4 s), and adds a
+  per-episode bias (8 cm, 0.06 rad), noise and a 5–10 Hz update.
 * **Command.** Leave the command at zero.
+
+## Deployment in NUbots and NUSim
+
+The NUbots side lives on branch `goalkeeper-rl` (from the K1 mjlab walk PR):
+
+* `module/skill/Keep`: runs the policy at 50 Hz in CUSTOM mode like `skill::Walk`; its README
+  documents the observation builders.
+* `module/purpose/Goalie`: `use_keep_policy` runs `Keep` while defending, instead of strafing.
+* `module/tools/KeeperShotBenchmark` + `roles/nusim/keepershots.role`: rolls shots at the keeper
+  in NUSim (`./b run sim/soccer --keyframe goalie`) through NUSim's ball command, and scores them
+  against ground truth.
+* `tools/analysis/render_nusim_recording.py`: renders a `sim/soccer --record` file to one mp4 per
+  shot.
+
+The observations Keep builds in NUSim were checked against NUSim ground truth: ball and goal
+pose within 1 cm / 0.01 rad (p95).
 
 ## Simulation model of the ball measurement
 
@@ -124,3 +155,11 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   the reported saves were shots that stopped short.
 * **v2** (`2026-12-10_22-05-23`, from v1 `model_2200`): touch-required saves, outcome-heavy
   rewards, save-rate curriculum, std cap.
+  Finished at level 3 (arrival speed up to 3.5 m/s, 6 m, ±60°) with a 67 % save rate. In NUSim
+  (`KeeperShotBenchmark`, 40 shots of 2–5 m at 1.5–4 m/s, through the C++ `skill::Keep`)
+  `model_800` saved 57 % (17 saved, 13 conceded, 1 fall); conceded shots were the fast ones
+  (3.35 m/s mean against 2.40 m/s for saves). With no pose input it drifted: mean |y| at launch
+  0.44 m, and it sometimes backed into the goal.
+* **v3** (from v2 `model_800` widened by 11 inputs): ball history and the localised goal pose in
+  the actor, 40 s episodes, wider spawn (walk back into goal), `guard_area` reward, the LARGE goal
+  (2.65 m), head limits from HardwareIO. The curriculum restarts at level 0.
