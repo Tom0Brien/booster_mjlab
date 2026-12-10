@@ -1,0 +1,165 @@
+"""Evaluate a goalkeeper checkpoint: shot outcomes, clearances and motion smoothness.
+
+    uv run python -m booster_mjlab.scripts.eval_goalkeeper <model_N.pt> [--task ...] [--steps 3000]
+
+Runs the training env (sensor corruption on, the hardest curriculum stage, deterministic
+actions) so variants can be compared on the same shots. The default task is the clearing
+variant, which also tracks clearances and loose balls; the saving keeper can be evaluated in it
+too (it just is not rewarded for clearing). Smoothness numbers are per-step means over all envs
+and steps; compare them between checkpoints, they have no absolute target.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.rl import RslRlVecEnvWrapper
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
+
+import booster_mjlab.tasks  # noqa: F401  (registers the tasks)
+from booster_mjlab.tasks.goalkeeper.mdp.shots import ShotCommand
+
+TASK = "Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("--task", default=TASK)
+    parser.add_argument("--num-envs", type=int, default=512)
+    parser.add_argument("--steps", type=int, default=3000)
+    parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--json", type=Path, default=None)
+    args = parser.parse_args()
+
+    torch.manual_seed(args.seed)
+    env_cfg = load_env_cfg(args.task)
+    env_cfg.scene.num_envs = args.num_envs
+    env_cfg.seed = args.seed
+    cur = env_cfg.curriculum["shot_difficulty"].params
+    cur["start_level"] = len(cur["stages"]) - 1
+    cur["min_contested"] = 10**12  # never re-judge
+    agent_cfg = load_rl_cfg(args.task)
+    agent_cfg.init_checkpoint = None
+    agent_cfg.actor_warmup_iterations = 0
+    env = ManagerBasedRlEnv(cfg=env_cfg, device=args.device)
+    wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    runner = load_runner_cls(args.task)(wrapped, asdict(agent_cfg), device=args.device)
+    runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True)
+    policy = runner.get_inference_policy(device=args.device)
+
+    shot = env.command_manager.get_term("shot")
+    assert isinstance(shot, ShotCommand)
+    robot = env.scene["robot"]
+    feet = env.scene["feet_ground_contact"]
+    foot_sites = robot.find_sites(("left_foot", "right_foot"))[0]
+
+    totals: dict[str, float] = {
+        k: 0.0
+        for k in (
+            "saved",
+            "conceded",
+            "stopped",
+            "touched",
+            "cleared",
+            "own_goal",
+            "loose_in_danger_s",
+            "falls",
+        )
+    }
+    smooth: dict[str, float] = {
+        k: 0.0
+        for k in (
+            "action_rate",
+            "action_acc",
+            "joint_vel_rms",
+            "joint_acc_rms",
+            "torque_rms",
+            "ang_vel_xy",
+            "foot_slip",
+            "contact_switch_hz",
+        )
+    }
+    heights: list[torch.Tensor] = []
+    prev_contact = None
+    n = env.num_envs
+    dt = env.step_dt
+
+    obs = wrapped.get_observations()
+    with torch.inference_mode():
+        for _ in range(args.steps):
+            actions = policy(obs)
+            obs, _, dones, extras = wrapped.step(actions)
+            o = shot.outcomes()
+            totals["saved"] += float(o.saved.sum())
+            totals["conceded"] += float(o.conceded.sum() + o.own_goal.sum())
+            totals["stopped"] += float(o.stopped.sum())
+            totals["touched"] += float(o.touched.sum())
+            totals["cleared"] += float(o.cleared.sum())
+            totals["own_goal"] += float(o.own_goal.sum())
+            totals["loose_in_danger_s"] += float(o.loose_in_danger.sum()) * dt
+            term = env.termination_manager
+            timeout = term.time_outs
+            totals["falls"] += float((dones.bool() & ~timeout).sum())
+
+            am = env.action_manager
+            smooth["action_rate"] += float(
+                torch.sum(torch.square(am.action - am.prev_action), dim=1).mean()
+            )
+            smooth["action_acc"] += float(
+                torch.abs(am.action - 2 * am.prev_action + am.prev_prev_action).mean()
+            )
+            d = robot.data
+            smooth["joint_vel_rms"] += float(torch.square(d.joint_vel).mean().sqrt())
+            smooth["joint_acc_rms"] += float(torch.square(d.joint_acc).mean().sqrt())
+            smooth["torque_rms"] += float(
+                torch.square(d.actuator_force).mean().sqrt()
+            )
+            smooth["ang_vel_xy"] += float(
+                torch.sum(torch.square(d.root_link_ang_vel_b[:, :2]), dim=1).mean()
+            )
+            contact = feet.data.found > 0
+            v_foot = torch.linalg.norm(d.site_lin_vel_w[:, foot_sites, :2], dim=-1)
+            smooth["foot_slip"] += float((v_foot * contact).sum(dim=1).mean())
+            if prev_contact is not None:
+                smooth["contact_switch_hz"] += float(
+                    (contact != prev_contact).float().sum(dim=1).mean()
+                ) / dt
+            prev_contact = contact
+            heights.append(d.root_link_pos_w[:, 2].clone())
+
+    for k in smooth:
+        smooth[k] /= args.steps
+    h = torch.stack(heights)
+    contested = totals["saved"] + totals["conceded"]
+    sim_s = args.steps * dt * n
+    result = {
+        "checkpoint": str(args.checkpoint),
+        "task": args.task,
+        "sim_minutes": sim_s / 60.0,
+        **totals,
+        "save_rate": totals["saved"] / max(contested, 1.0),
+        "falls_per_min": totals["falls"] / (sim_s / 60.0),
+        "clears_per_save": totals["cleared"] / max(totals["saved"], 1.0),
+        "loose_s_per_min": totals["loose_in_danger_s"] / (sim_s / 60.0),
+        **smooth,
+        "base_height_p1": float(torch.quantile(h.flatten()[::7], 0.01)),
+        "base_height_mean": float(h.mean()),
+    }
+    width = max(len(k) for k in result)
+    for k, v in result.items():
+        print(f"{k:<{width}}  {v:.4g}" if isinstance(v, float) else f"{k:<{width}}  {v}")
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(result, indent=2))
+    env.close()
+
+
+if __name__ == "__main__":
+    main()

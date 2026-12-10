@@ -98,7 +98,8 @@ def guard_position(
         -shot.cfg.goal_half_width, shot.cfg.goal_half_width
     )
     err_sq = torch.sum(torch.square(_robot_xy(env, asset_cfg) - target), dim=-1)
-    idle = ~(shot.in_flight & shot.on_target)
+    # Not while a loose ball waits to be cleared (always False without clearance tracking).
+    idle = ~(shot.in_flight & shot.on_target) & ~shot.outcomes().loose_in_danger
     return torch.exp(-err_sq / std**2) * idle.float()
 
 
@@ -108,6 +109,74 @@ def face_field(
     """Keep the torso facing +x (out of the goal)."""
     robot: Entity = env.scene[asset_cfg.name]
     return torch.exp(-torch.square(robot.data.heading_w) / std**2)
+
+
+##
+# Clearing (needs ``track_clearance`` on the shot command).
+##
+
+
+def ball_cleared(env: ManagerBasedRlEnv, command_name: str = "shot") -> torch.Tensor:
+    return _shot(env, command_name).outcomes().cleared.float()
+
+
+def own_goal(env: ManagerBasedRlEnv, command_name: str = "shot") -> torch.Tensor:
+    return _shot(env, command_name).outcomes().own_goal.float()
+
+
+def loose_ball_in_danger(
+    env: ManagerBasedRlEnv, command_name: str = "shot"
+) -> torch.Tensor:
+    """1 while a kicked ball rests or rolls slowly in the danger zone (penalise)."""
+    return _shot(env, command_name).outcomes().loose_in_danger.float()
+
+
+def approach_loose_ball(
+    env: ManagerBasedRlEnv,
+    std: float,
+    command_name: str = "shot",
+    asset_cfg: SceneEntityCfg = _ROBOT,
+) -> torch.Tensor:
+    """While a ball is loose in the danger zone: be close to it (exploration shaping)."""
+    shot = _shot(env, command_name)
+    loose = shot.outcomes().loose_in_danger
+    err_sq = torch.sum(torch.square(_robot_xy(env, asset_cfg) - shot.ball_xy), dim=-1)
+    return torch.exp(-err_sq / std**2) * loose.float()
+
+
+def clear_velocity(
+    env: ManagerBasedRlEnv,
+    window_s: float = 1.0,
+    max_speed: float = 3.0,
+    command_name: str = "shot",
+) -> torch.Tensor:
+    """For ``window_s`` after a keeper touch, while the ball is still in the danger zone: the ball's
+    speed away from the goal centre, clipped to ``[0, max_speed]``."""
+    shot = _shot(env, command_name)
+    state = shot.clear_state
+    in_danger = state[:, 1] > 0.5
+    recent = shot.since_touch < window_s
+    goal = torch.tensor([shot.cfg.goal_x, 0.0], device=env.device)
+    away = shot.ball_xy - goal
+    away = away / torch.linalg.norm(away, dim=-1, keepdim=True).clamp(min=1e-3)
+    ball = env.scene[shot.cfg.ball_name]
+    v = torch.sum(ball.data.root_link_lin_vel_w[:, :2] * away, dim=-1)
+    return v.clamp(0.0, max_speed) * (in_danger & recent).float()
+
+
+def outside_area(
+    env: ManagerBasedRlEnv,
+    depth: float,
+    half_width: float,
+    command_name: str = "shot",
+    asset_cfg: SceneEntityCfg = _ROBOT,
+) -> torch.Tensor:
+    """Distance the keeper is outside its area (``depth`` x ``2 * half_width`` from the goal line)."""
+    shot = _shot(env, command_name)
+    xy = _robot_xy(env, asset_cfg)
+    dx = torch.relu(xy[:, 0] - (shot.cfg.goal_x + depth))
+    dy = torch.relu(xy[:, 1].abs() - half_width)
+    return dx + dy
 
 
 ##

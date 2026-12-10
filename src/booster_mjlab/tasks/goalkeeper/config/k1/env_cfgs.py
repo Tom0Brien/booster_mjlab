@@ -14,6 +14,7 @@ from mjlab.entity import EntityCfg
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -41,6 +42,11 @@ from booster_mjlab.robots.booster_k1.k1_constants import (
 )
 from booster_mjlab.tasks.goalkeeper import mdp
 from booster_mjlab.tasks.velocity.config.k1.env_cfgs import booster_k1_flat_env_cfg
+
+# Clearing variant smoothness weights (see goalkeeper_env_cfg).
+CLEAR_ACTION_RATE_WEIGHT = -0.02
+CLEAR_ACTION_ACC_WEIGHT = -0.005
+CLEAR_JOINT_ACC_WEIGHT = -1.5e-7
 
 # skill::Walk (Walk.yaml) tracks the look-skill head targets with these gains.
 HEAD_KP = 10.0
@@ -92,8 +98,11 @@ def _goal_cfg(division: Division) -> EntityCfg:
 
 
 def goalkeeper_env_cfg(
-    play: bool = False, symmetric: bool = False
+    play: bool = False, symmetric: bool = False, clear: bool = False
 ) -> ManagerBasedRlEnvCfg:
+    """``clear``: the clearing variant. Same actor inputs and outputs; it is also rewarded for
+    getting the ball out of the danger zone (penalty area) after a save, and sees loose balls in
+    the zone. Fine-tune it from a finished saving keeper (the curriculum starts at the top)."""
     cfg = booster_k1_flat_env_cfg(play=play)
     cfg.scene.entities["robot"] = _robot_cfg()
 
@@ -150,6 +159,13 @@ def goalkeeper_env_cfg(
             debug_vis=True,
         )
     }
+    if clear:
+        shot_cfg = cfg.commands["shot"]
+        assert isinstance(shot_cfg, mdp.ShotCommandCfg)
+        shot_cfg.track_clearance = True
+        # Leave time after the shot for the clearance.
+        shot_cfg.resampling_time_range = (6.5, 8.5)
+        shot_cfg.ranges.loose_prob = 0.25
 
     ##
     # Observations.
@@ -208,6 +224,8 @@ def goalkeeper_env_cfg(
             func=vel_mdp.foot_contact, params={"sensor_name": "feet_ground_contact"}
         ),
     }
+    if clear:
+        critic["clear_state"] = ObservationTermCfg(func=mdp.clear_state)
     cfg.observations = {
         "actor": ObservationGroupCfg(
             terms=actor, concatenate_terms=True, enable_corruption=not play
@@ -333,6 +351,55 @@ def goalkeeper_env_cfg(
         ),
     }
 
+    if clear:
+        cfg.rewards.update(
+            {
+                # +4 per clearance after dt scaling, half a save: saving stays the priority.
+                "ball_cleared": RewardTermCfg(func=mdp.ball_cleared, weight=200.0),
+                # Same as conceding: an own goal is a goal.
+                "own_goal": RewardTermCfg(func=mdp.own_goal, weight=-500.0),
+                # -2 per second while a ball lies loose in the penalty area.
+                "loose_ball_in_danger": RewardTermCfg(
+                    func=mdp.loose_ball_in_danger, weight=-2.0
+                ),
+                "approach_loose_ball": RewardTermCfg(
+                    func=mdp.approach_loose_ball, weight=1.0, params={"std": 1.0}
+                ),
+                "clear_velocity": RewardTermCfg(
+                    func=mdp.clear_velocity,
+                    weight=0.5,
+                    params={"window_s": 1.0, "max_speed": 3.0},
+                ),
+                # Clear, then come back: stay within half a metre of the penalty area.
+                "outside_area": RewardTermCfg(
+                    func=mdp.outside_area,
+                    weight=-2.0,
+                    params={"depth": 2.5, "half_width": 3.0},
+                ),
+            }
+        )
+        # Kicking motions must not cost the walk's smoothness: stronger action smoothing
+        # (the walk itself was trained with action_rate -0.1).
+        cfg.rewards["action_rate"].weight = CLEAR_ACTION_RATE_WEIGHT
+        cfg.rewards["action_acc"] = RewardTermCfg(
+            func=vel_mdp.action_acc_l2, weight=CLEAR_ACTION_ACC_WEIGHT
+        )
+        cfg.rewards["joint_acc"] = RewardTermCfg(
+            func=vel_mdp.joint_acc_l2, weight=CLEAR_JOINT_ACC_WEIGHT
+        )
+
+    ##
+    # Smoothness metrics (logged, not rewarded), to compare variants against the saving keeper.
+    ##
+    cfg.metrics.update(
+        {
+            "action_rate": MetricsTermCfg(func=vel_mdp.action_rate_l2),
+            "joint_acc": MetricsTermCfg(func=vel_mdp.joint_acc_l2),
+            "joint_torque": MetricsTermCfg(func=vel_mdp.joint_torques_l2),
+            "ang_vel_xy": MetricsTermCfg(func=mdp.ang_vel_xy_l2),
+        }
+    )
+
     ##
     # Terminations: falling is the one thing it must not do.
     ##
@@ -366,6 +433,7 @@ def goalkeeper_env_cfg(
                 "advance_save_rate": 0.65,
                 "min_contested": 10_000,
                 "min_steps_per_level": 200 * it,
+                "start_level": 3 if clear else 0,
                 "stages": [
                     {},
                     {

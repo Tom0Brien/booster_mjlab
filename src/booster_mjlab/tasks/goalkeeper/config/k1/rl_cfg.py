@@ -6,8 +6,10 @@ from booster_mjlab.rl.config import RslRlPpoAlgorithmCfg, RslRlSymmetryCfg
 from booster_mjlab.tasks.goalkeeper.rl import GoalkeeperRunnerCfg
 
 
-def goalkeeper_runner_cfg(symmetric: bool = True) -> GoalkeeperRunnerCfg:
-    return GoalkeeperRunnerCfg(
+def goalkeeper_runner_cfg(
+    symmetric: bool = True, clear: bool = False
+) -> GoalkeeperRunnerCfg:
+    cfg = GoalkeeperRunnerCfg(
         # Must match the imported actor: 512-256-128 ELU with input normalisation.
         actor=RslRlModelCfg(
             hidden_dims=(512, 256, 128),
@@ -56,3 +58,7 @@ def goalkeeper_runner_cfg(symmetric: bool = True) -> GoalkeeperRunnerCfg:
         max_iterations=6000,
         actor_warmup_iterations=300,
     )
+    if clear:
+        cfg.experiment_name = "k1_goalkeeper_clear"
+        cfg.max_iterations = 3000
+    return cfg

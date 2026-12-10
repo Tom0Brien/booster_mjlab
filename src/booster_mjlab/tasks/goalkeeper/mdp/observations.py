@@ -421,3 +421,9 @@ def shot_state(env: ManagerBasedRlEnv, command_name: str = "shot") -> torch.Tens
     cmd = env.command_manager.get_command(command_name)
     assert cmd is not None
     return cmd
+
+
+def clear_state(env: ManagerBasedRlEnv, command_name: str = "shot") -> torch.Tensor:
+    """``[touched since kick, ball in danger zone, loose in danger, time since touch / 2]``."""
+    term = env.command_manager.get_term(command_name)
+    return term.clear_state  # type: ignore[attr-defined]

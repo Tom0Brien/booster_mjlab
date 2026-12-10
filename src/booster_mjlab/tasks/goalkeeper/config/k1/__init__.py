@@ -3,6 +3,7 @@
 * ``Mjlab-Goalkeeper-Flat-DA-Booster-K1``: with left/right mirror augmentation, as the walk
   policy was trained (recommended).
 * ``Mjlab-Goalkeeper-Flat-Booster-K1``: without augmentation.
+* ``Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1``: the clearing variant (with augmentation).
 """
 
 from mjlab.tasks.registry import register_mjlab_task
@@ -20,3 +21,13 @@ for suffix, symmetric in (("", False), ("-DA", True)):
         rl_cfg=goalkeeper_runner_cfg(symmetric=symmetric),
         runner_cls=GoalkeeperOnPolicyRunner,
     )
+
+# Clearing variant: also gets the ball out of the penalty area after a save. Same actor layout
+# (88 inputs), so NUbots skill::Keep loads either ONNX. Fine-tune from a saving keeper.
+register_mjlab_task(
+    task_id="Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1",
+    env_cfg=goalkeeper_env_cfg(clear=True),
+    play_env_cfg=goalkeeper_env_cfg(play=True, clear=True),
+    rl_cfg=goalkeeper_runner_cfg(symmetric=True, clear=True),
+    runner_cls=GoalkeeperOnPolicyRunner,
+)

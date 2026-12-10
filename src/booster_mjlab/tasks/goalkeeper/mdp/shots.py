@@ -12,6 +12,14 @@ Targets are drawn from ``target_spread`` times the goal half-width, so some shot
 only on-target shots earn save/concede outcomes. A save needs the keeper to touch the ball: an
 on-target shot that stops short or ends untouched is counted as ``stopped`` and earns nothing.
 
+With ``track_clearance`` (the clearing variant) the tracker also follows the ball after the
+shot resolves, until the next shot: a ball the keeper has touched that leaves the danger zone
+(``danger_depth`` x ``2 * danger_half_width`` in front of the goal, the penalty area) through the
+front or sides is ``cleared``; a touched ball that ends in our goal is an ``own_goal`` (also counted
+as conceded); and a ball resting or rolling slowly in the danger zone is ``loose_in_danger``. A
+``loose_prob`` share of the shots are loose balls instead: placed in the danger zone and nudged at
+walking pace in a random direction (they never count as on target).
+
 The command tensor is ``[predicted crossing y, time to goal line, in flight, on target]`` and is
 only used by the critic. Outcomes are evaluated lazily, once per env step, by whichever reward
 or metric asks first, because rewards are computed before the command manager updates.
@@ -56,6 +64,12 @@ class ShotCommandCfg(CommandTermCfg):
         hold_time: tuple[float, float] = (0.5, 1.5)
         target_spread: float = 0.8
         """Target y ~ U(-1, 1) * target_spread * goal_half_width."""
+        loose_prob: float = 0.0
+        """Share of shots that are loose balls in the danger zone (needs ``track_clearance``)."""
+        loose_distance: tuple[float, float] = (0.6, 2.2)
+        loose_angle: tuple[float, float] = (-math.radians(70.0), math.radians(70.0))
+        loose_speed: tuple[float, float] = (0.0, 0.8)
+        """Initial speed of a loose ball, in a uniformly random direction."""
 
     ranges: Ranges = field(default_factory=Ranges)
 
@@ -63,6 +77,15 @@ class ShotCommandCfg(CommandTermCfg):
     still_speed: float = 0.1
     out_of_play_margin: float = 1.5
     """Shots end once the ball is this far outside the posts laterally."""
+
+    track_clearance: bool = False
+    """Follow the ball after the shot (cleared / own goal / loose in the danger zone)."""
+    danger_depth: float = 2.0
+    """Danger zone depth from the goal line (KidSize penalty area: 2 m)."""
+    danger_half_width: float = 2.5
+    """Danger zone half-width (KidSize penalty area: 5 m wide)."""
+    loose_max_speed: float = 1.0
+    """A ball in the danger zone slower than this counts as loose."""
 
     def build(self, env: ManagerBasedRlEnv) -> ShotCommand:
         return ShotCommand(self, env)
@@ -77,6 +100,12 @@ class ShotOutcomes:
     """First robot-ball contact of an on-target shot, this step."""
     stopped: torch.Tensor
     """On-target shot resolved without a goal or a touch (stopped short, ran out of time)."""
+    cleared: torch.Tensor
+    """A ball the keeper touched left the danger zone through the front or sides, this step."""
+    own_goal: torch.Tensor
+    """A ball the keeper touched went into our goal after the shot had resolved, this step."""
+    loose_in_danger: torch.Tensor
+    """State, not event: a kicked ball sits or rolls slowly in the danger zone, not yet cleared."""
 
 
 class ShotCommand(CommandTerm):
@@ -96,14 +125,34 @@ class ShotCommand(CommandTerm):
         self._touched = torch.zeros(n, dtype=torch.bool, device=dev)
         self._target = torch.zeros(n, 2, device=dev)
         self._start = torch.zeros(n, 2, device=dev)
+        self._loose = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._touched_any = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._since_touch = torch.full((n,), 10.0, device=dev)
+        self._in_danger_prev = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._cleared = torch.zeros(n, dtype=torch.bool, device=dev)
+        self._goal_done = torch.zeros(n, dtype=torch.bool, device=dev)
         self._eval_step = -1
         self._outcomes = ShotOutcomes(
             conceded=torch.zeros(n, dtype=torch.bool, device=dev),
             saved=torch.zeros(n, dtype=torch.bool, device=dev),
             touched=torch.zeros(n, dtype=torch.bool, device=dev),
             stopped=torch.zeros(n, dtype=torch.bool, device=dev),
+            cleared=torch.zeros(n, dtype=torch.bool, device=dev),
+            own_goal=torch.zeros(n, dtype=torch.bool, device=dev),
+            loose_in_danger=torch.zeros(n, dtype=torch.bool, device=dev),
         )
-        for k in ("shots", "on_target", "conceded", "saved", "touched", "stopped"):
+        for k in (
+            "shots",
+            "on_target",
+            "conceded",
+            "saved",
+            "touched",
+            "stopped",
+            "loose",
+            "cleared",
+            "own_goal",
+            "loose_in_danger_s",
+        ):
             self.metrics[k] = torch.zeros(n, device=dev)
         # Running totals over all envs since the curriculum last read them.
         self.window_saved = torch.zeros((), device=dev)
@@ -132,6 +181,25 @@ class ShotCommand(CommandTerm):
     @property
     def on_target(self) -> torch.Tensor:
         return self._on_target
+
+    @property
+    def clear_state(self) -> torch.Tensor:
+        """``[touched since kick, ball in danger zone, loose in danger, time since touch / 2]``."""
+        self.outcomes()
+        return torch.stack(
+            [
+                self._touched_any.float(),
+                self._in_danger_prev.float(),
+                self._outcomes.loose_in_danger.float(),
+                (self._since_touch / 2.0).clamp(max=1.0),
+            ],
+            dim=-1,
+        )
+
+    @property
+    def since_touch(self) -> torch.Tensor:
+        """Seconds since the keeper last touched the ball (10 if not since the kick)."""
+        return self._since_touch
 
     @property
     def ball_xy(self) -> torch.Tensor:
@@ -167,13 +235,35 @@ class ShotCommand(CommandTerm):
         )
         start[:, 0] = torch.clamp(start[:, 0], min=self.cfg.goal_x + 1.0)
         target_y = u((-1.0, 1.0)) * r.target_spread * self.cfg.goal_half_width
-        self._start[env_ids] = start
-        self._target[env_ids] = torch.stack(
+        target = torch.stack(
             [torch.full_like(target_y, self.cfg.goal_x), target_y], dim=-1
         )
-        self._on_target[env_ids] = target_y.abs() < (
-            self.cfg.goal_half_width - self.cfg.ball_radius
-        )
+        on_target = target_y.abs() < (self.cfg.goal_half_width - self.cfg.ball_radius)
+        loose = torch.zeros(k, dtype=torch.bool, device=self.device)
+        if self.cfg.track_clearance and r.loose_prob > 0.0:
+            loose = torch.rand(k, device=self.device) < r.loose_prob
+            ld, la = u(r.loose_distance), u(r.loose_angle)
+            loose_start = torch.stack(
+                [self.cfg.goal_x + ld * torch.cos(la), ld * torch.sin(la)], dim=-1
+            )
+            loose_start[:, 0] = loose_start[:, 0].clamp(min=self.cfg.goal_x + 0.4)
+            # The "target" of a loose ball only sets its direction; the speed is set in _kick.
+            heading = u((-math.pi, math.pi))
+            loose_target = loose_start + torch.stack(
+                [torch.cos(heading), torch.sin(heading)], dim=-1
+            )
+            start = torch.where(loose[:, None], loose_start, start)
+            target = torch.where(loose[:, None], loose_target, target)
+            on_target &= ~loose
+        self._start[env_ids] = start
+        self._target[env_ids] = target
+        self._on_target[env_ids] = on_target
+        self._loose[env_ids] = loose
+        self._touched_any[env_ids] = False
+        self._since_touch[env_ids] = 10.0
+        self._in_danger_prev[env_ids] = False
+        self._cleared[env_ids] = False
+        self._goal_done[env_ids] = False
         self._hold_left[env_ids] = u(r.hold_time)
         self._flight_time[env_ids] = 0.0
         self._kicked[env_ids] = False
@@ -188,6 +278,7 @@ class ShotCommand(CommandTerm):
         self._ball.write_root_state_to_sim(state, env_ids=env_ids)
         self.metrics["shots"][env_ids] += 1.0
         self.metrics["on_target"][env_ids] += self._on_target[env_ids].float()
+        self.metrics["loose"][env_ids] += loose.float()
 
     def _kick(self, env_ids: torch.Tensor) -> None:
         start = self._start[env_ids]
@@ -197,7 +288,12 @@ class ShotCommand(CommandTerm):
         arrival = torch.empty(len(env_ids), device=self.device).uniform_(
             *self.cfg.ranges.arrival_speed
         )
-        v = direction * self._launch_speed(arrival, dist)[:, None]
+        speed = self._launch_speed(arrival, dist)
+        loose = self._loose[env_ids]
+        if loose.any():
+            loose_speed = torch.empty_like(speed).uniform_(*self.cfg.ranges.loose_speed)
+            speed = torch.where(loose, loose_speed, speed)
+        v = direction * speed[:, None]
         vel = torch.zeros(len(env_ids), 6, device=self.device)
         vel[:, 0:2] = v
         # Rolling without slipping: the contact point is at rest, v + omega x (-r z) = 0,
@@ -276,6 +372,59 @@ class ShotCommand(CommandTerm):
         stopped = resolved & self._on_target & ~self._touched
 
         self._active = active & ~(conceded | resolved)
+
+        if cfg.track_clearance:
+            kicked = self._kicked
+            self._touched_any |= kicked & contact
+            dt = self._env.step_dt
+            self._since_touch = torch.where(
+                kicked & contact,
+                torch.zeros_like(self._since_touch),
+                (self._since_touch + dt).clamp(max=10.0),
+            )
+            in_danger = (
+                (pos[:, 0] >= cfg.goal_x - cfg.ball_radius)
+                & (pos[:, 0] < cfg.goal_x + cfg.danger_depth)
+                & (pos[:, 1].abs() < cfg.danger_half_width)
+            )
+            self._goal_done |= conceded
+            own_goal = (
+                kicked
+                & ~active
+                & self._touched_any
+                & behind_line
+                & inside_mouth
+                & ~self._goal_done
+            )
+            self._goal_done |= own_goal
+            cleared = (
+                kicked
+                & self._touched_any
+                & self._in_danger_prev
+                & ~in_danger
+                & ~behind_line
+                & ~self._cleared
+                & ~self._goal_done
+            )
+            self._cleared |= cleared
+            loose_in_danger = (
+                kicked
+                & ~self._active
+                & in_danger
+                & (speed < cfg.loose_max_speed)
+                & ~self._cleared
+                & ~self._goal_done
+            )
+            self._in_danger_prev = in_danger
+            self._outcomes.cleared = cleared
+            self._outcomes.own_goal = own_goal
+            self._outcomes.loose_in_danger = loose_in_danger
+            self.metrics["cleared"] += cleared.float()
+            self.metrics["own_goal"] += own_goal.float()
+            self.metrics["loose_in_danger_s"] += loose_in_danger.float() * dt
+            self.metrics["conceded"] += own_goal.float()
+            self.window_conceded += own_goal.sum()
+
         self._outcomes.conceded = conceded
         self._outcomes.saved = saved
         self._outcomes.touched = touched_now & self._on_target

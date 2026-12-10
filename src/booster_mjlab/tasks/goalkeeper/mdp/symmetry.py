@@ -37,6 +37,10 @@ CRITIC_EXTRA_BLOCKS: tuple[tuple[str, int, object], ...] = (
     ("shot_state", 4, (-1.0, 1.0, 1.0, 1.0)),
     ("foot_contact", 2, "swap2"),
 )
+# Clearing variant only: appended after the blocks above, all mirror-invariant.
+CLEAR_CRITIC_BLOCKS: tuple[tuple[str, int, object], ...] = (
+    ("clear_state", 4, (1.0, 1.0, 1.0, 1.0)),
+)
 ACTOR_DIM = sum(b[1] for b in ACTOR_BLOCKS)
 CRITIC_DIM = ACTOR_DIM + sum(b[1] for b in CRITIC_EXTRA_BLOCKS)
 
@@ -64,7 +68,10 @@ def flip_actor_obs(obs: torch.Tensor) -> torch.Tensor:
 
 
 def flip_critic_obs(obs: torch.Tensor) -> torch.Tensor:
-    return _flip(obs, ACTOR_BLOCKS + CRITIC_EXTRA_BLOCKS)
+    blocks = ACTOR_BLOCKS + CRITIC_EXTRA_BLOCKS
+    if obs.shape[1] == CRITIC_DIM + sum(b[1] for b in CLEAR_CRITIC_BLOCKS):
+        blocks = blocks + CLEAR_CRITIC_BLOCKS
+    return _flip(obs, blocks)
 
 
 def flip_actions(actions: torch.Tensor) -> torch.Tensor:

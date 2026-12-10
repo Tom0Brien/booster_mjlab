@@ -38,12 +38,15 @@ def shot_difficulty(
     advance_save_rate: float = 0.65,
     min_contested: int = 10_000,
     min_steps_per_level: int = 200 * 24,
+    start_level: int = 0,
 ) -> dict[str, torch.Tensor]:
     del env_ids
     term = cast(ShotCommand, env.command_manager.get_term(command_name))
     cfg = term.cfg
-    if term.curriculum_level == 0 and term.curriculum_level_step == 0:
-        _apply(cfg, stages, 0)
+    if term.curriculum_level_step == 0:
+        # First call: fine-tunes from a keeper that finished the curriculum can start at the top.
+        term.curriculum_level = min(start_level, len(stages) - 1)
+        _apply(cfg, stages, term.curriculum_level)
         term.curriculum_level_step = max(int(env.common_step_counter), 1)
 
     saved, conceded = float(term.window_saved), float(term.window_conceded)
