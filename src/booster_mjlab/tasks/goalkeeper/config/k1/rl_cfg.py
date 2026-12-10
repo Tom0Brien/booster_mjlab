@@ -3,7 +3,9 @@
 from mjlab.rl import RslRlModelCfg
 
 from booster_mjlab.rl.config import RslRlPpoAlgorithmCfg, RslRlSymmetryCfg
-from booster_mjlab.tasks.goalkeeper.rl import GoalkeeperRunnerCfg
+from booster_mjlab.amp.runners.amp_on_policy_runner import AmpRslRlPpoAlgorithmCfg
+from booster_mjlab.tasks.goalkeeper.rl import GoalkeeperAmpRunnerCfg, GoalkeeperRunnerCfg
+from booster_mjlab.tasks.velocity.config.k1.rl_cfg import booster_k1_amp_ppo_runner_cfg
 
 
 def goalkeeper_runner_cfg(
@@ -62,3 +64,31 @@ def goalkeeper_runner_cfg(
         cfg.experiment_name = "k1_goalkeeper_clear"
         cfg.max_iterations = 3000
     return cfg
+
+
+def goalkeeper_amp_runner_cfg() -> GoalkeeperAmpRunnerCfg:
+    """Clearing keeper with the walk's AMP style reward, trained from the original walk.
+
+    Discriminator, motion dataset and augmentations as the walk's ``Flat-Amp-DA`` run; PPO as
+    the goalkeeper fine-tune. A higher style weight than the walk (0.3), because the keeper's
+    task rewards per second are smaller than velocity tracking's.
+    """
+    base = goalkeeper_runner_cfg(symmetric=True, clear=True)
+    walk = booster_k1_amp_ppo_runner_cfg()
+    return GoalkeeperAmpRunnerCfg(
+        actor=base.actor,
+        critic=base.critic,
+        algorithm=AmpRslRlPpoAlgorithmCfg(
+            **{k: v for k, v in vars(base.algorithm).items() if k != "class_name"}
+        ),
+        discriminator=walk.discriminator,
+        dataset_root=walk.dataset_root,
+        dataset_augmentations=walk.dataset_augmentations,
+        speed_factor=walk.speed_factor,
+        style_reward_weight=0.4,
+        experiment_name="k1_goalkeeper_clear_amp",
+        save_interval=100,
+        num_steps_per_env=24,
+        max_iterations=4000,
+        actor_warmup_iterations=300,
+    )

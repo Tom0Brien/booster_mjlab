@@ -18,6 +18,10 @@ from dataclasses import dataclass
 
 import torch
 
+from booster_mjlab.amp.runners.amp_on_policy_runner import (
+    AmpOnPolicyRunner,
+    AmpOnPolicyRunnerCfg,
+)
 from booster_mjlab.rl.config import RslRlOnPolicyRunnerCfg
 from booster_mjlab.rl.runner import BoosterOnPolicyRunner
 
@@ -34,11 +38,10 @@ class GoalkeeperRunnerCfg(RslRlOnPolicyRunnerCfg):
     A loaded std above ``std_range`` would sit at the clamp with zero gradient forever."""
 
 
-class GoalkeeperOnPolicyRunner(BoosterOnPolicyRunner):
-    def __init__(
-        self, env, train_cfg: dict, log_dir: str | None = None, device: str = "cpu"
-    ):
-        super().__init__(env, train_cfg, log_dir, device)
+class _FineTuneMixin:
+    """Initial checkpoint, critic warm-up and actor-only loading, shared by both runners."""
+
+    def _setup_fine_tune(self) -> None:
         init = self.cfg.get("init_checkpoint")
         if init:
             self._load_init(init)
@@ -85,7 +88,7 @@ class GoalkeeperOnPolicyRunner(BoosterOnPolicyRunner):
             keys = torch.load(path, map_location="cpu", weights_only=False).keys()
             if "optimizer_state_dict" not in keys:
                 load_cfg = {"actor": True, "critic": "critic_state_dict" in keys}
-        return super().load(path, load_cfg, strict, map_location)
+        return super().load(path, load_cfg, strict, map_location)  # type: ignore[misc]
 
     def _wrap_update_for_warmup(self) -> None:
         alg = self.alg
@@ -113,3 +116,35 @@ class GoalkeeperOnPolicyRunner(BoosterOnPolicyRunner):
             return out
 
         alg.update = update  # type: ignore[method-assign]
+
+
+class GoalkeeperOnPolicyRunner(_FineTuneMixin, BoosterOnPolicyRunner):
+    def __init__(
+        self, env, train_cfg: dict, log_dir: str | None = None, device: str = "cpu"
+    ):
+        super().__init__(env, train_cfg, log_dir, device)
+        self._setup_fine_tune()
+
+
+@dataclass
+class GoalkeeperAmpRunnerCfg(AmpOnPolicyRunnerCfg):
+    """AMP runner cfg with the goalkeeper fine-tuning options (see ``GoalkeeperRunnerCfg``)."""
+
+    init_checkpoint: str | None = None
+    actor_warmup_iterations: int = 300
+    reset_init_std: bool = True
+
+
+class GoalkeeperAmpOnPolicyRunner(_FineTuneMixin, AmpOnPolicyRunner):
+    """Goalkeeper fine-tune with the walk's AMP style reward (adversarial motion prior).
+
+    The discriminator is trained from scratch; during the critic warm-up it sees the frozen
+    walk policy, so the style reward is calibrated on the walk's own motion before the actor
+    starts to change.
+    """
+
+    def __init__(
+        self, env, train_cfg: dict, log_dir: str | None = None, device: str = "cpu"
+    ):
+        super().__init__(env, train_cfg, log_dir, device)
+        self._setup_fine_tune()

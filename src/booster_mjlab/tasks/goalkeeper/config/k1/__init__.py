@@ -4,14 +4,19 @@
   policy was trained (recommended).
 * ``Mjlab-Goalkeeper-Flat-Booster-K1``: without augmentation.
 * ``Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1``: the clearing variant (with augmentation).
+* ``Mjlab-Goalkeeper-Clear-Amp-Flat-DA-Booster-K1``: the clearing variant trained from the
+  original walk with the walk's AMP style reward, to keep its gait for hardware.
 """
 
 from mjlab.tasks.registry import register_mjlab_task
 
-from booster_mjlab.tasks.goalkeeper.rl import GoalkeeperOnPolicyRunner
+from booster_mjlab.tasks.goalkeeper.rl import (
+    GoalkeeperAmpOnPolicyRunner,
+    GoalkeeperOnPolicyRunner,
+)
 
 from .env_cfgs import goalkeeper_env_cfg
-from .rl_cfg import goalkeeper_runner_cfg
+from .rl_cfg import goalkeeper_amp_runner_cfg, goalkeeper_runner_cfg
 
 for suffix, symmetric in (("", False), ("-DA", True)):
     register_mjlab_task(
@@ -30,4 +35,13 @@ register_mjlab_task(
     play_env_cfg=goalkeeper_env_cfg(play=True, clear=True),
     rl_cfg=goalkeeper_runner_cfg(symmetric=True, clear=True),
     runner_cls=GoalkeeperOnPolicyRunner,
+)
+
+_amp_rl_cfg = goalkeeper_amp_runner_cfg()
+register_mjlab_task(
+    task_id="Mjlab-Goalkeeper-Clear-Amp-Flat-DA-Booster-K1",
+    env_cfg=goalkeeper_env_cfg(clear=True, amp=True),
+    play_env_cfg=goalkeeper_env_cfg(play=True, clear=True, amp=True),
+    rl_cfg=_amp_rl_cfg,
+    runner_cls=GoalkeeperAmpOnPolicyRunner,
 )

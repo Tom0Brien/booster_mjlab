@@ -48,6 +48,23 @@ CLEAR_ACTION_RATE_WEIGHT = -0.02
 CLEAR_ACTION_ACC_WEIGHT = -0.005
 CLEAR_JOINT_ACC_WEIGHT = -1.5e-7
 
+# AMP variant: trained from the walk, so smoothness is enforced from the start.
+AMP_ACTION_RATE_WEIGHT = -0.05
+
+
+def _add_amp_obs_group(cfg: ManagerBasedRlEnvCfg) -> None:
+    """The walk's AMP features (as ``Mjlab-Velocity-Flat-Amp-*``), keeping the goalkeeper resets."""
+    from booster_mjlab.tasks.velocity.config import with_amp_obs_group
+
+    events = dict(cfg.events)
+    with_amp_obs_group(cfg, include_base_lin_vel=True)
+    # with_amp_obs_group swaps the resets for motion-pose resets anywhere on the field; the
+    # keeper must start near its goal, so restore the goalkeeper resets.
+    cfg.events.pop("reset_robot_from_motion", None)
+    for name in ("reset_base", "reset_robot_joints"):
+        cfg.events[name] = events[name]
+
+
 # skill::Walk (Walk.yaml) tracks the look-skill head targets with these gains.
 HEAD_KP = 10.0
 HEAD_KD = 0.5
@@ -98,11 +115,18 @@ def _goal_cfg(division: Division) -> EntityCfg:
 
 
 def goalkeeper_env_cfg(
-    play: bool = False, symmetric: bool = False, clear: bool = False
+    play: bool = False,
+    symmetric: bool = False,
+    clear: bool = False,
+    amp: bool = False,
 ) -> ManagerBasedRlEnvCfg:
     """``clear``: the clearing variant. Same actor inputs and outputs; it is also rewarded for
     getting the ball out of the danger zone (penalty area) after a save, and sees loose balls in
-    the zone. Fine-tune it from a finished saving keeper (the curriculum starts at the top)."""
+    the zone. Fine-tune it from a finished saving keeper (the curriculum starts at the top).
+
+    ``amp``: add the walk's AMP observation group (legs joint pos/vel, base linear velocity,
+    projected gravity) for the adversarial style reward, train from the original walk with the
+    full curriculum, and use the walk-level smoothness weights."""
     cfg = booster_k1_flat_env_cfg(play=play)
     cfg.scene.entities["robot"] = _robot_cfg()
 
@@ -433,7 +457,7 @@ def goalkeeper_env_cfg(
                 "advance_save_rate": 0.65,
                 "min_contested": 10_000,
                 "min_steps_per_level": 200 * it,
-                "start_level": 3 if clear else 0,
+                "start_level": 3 if (clear and not amp) else 0,
                 "stages": [
                     {},
                     {
@@ -456,6 +480,11 @@ def goalkeeper_env_cfg(
             },
         ),
     }
+
+    if amp:
+        # Smoothness at the walk's own level from the start (the walk: action_rate -0.1).
+        cfg.rewards["action_rate"].weight = AMP_ACTION_RATE_WEIGHT
+        _add_amp_obs_group(cfg)
 
     if play:
         cfg.episode_length_s = int(1e9)
