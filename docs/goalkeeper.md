@@ -176,3 +176,16 @@ Set these from the real detector. The camera axis and FOV in particular are gues
 
   `model_1400` saves 87 % of contested shots; the four goals were all 3.6–3.8 m/s, mostly into
   the corners.
+
+  With NUbots' own perception in NUSim (`nusim/keepervision`: rendered camera → Yolo on CPU →
+  BallLocalisation, FieldLocalisationNLopt) `model_1400` saves 23 %. Two separate causes:
+  FieldLocalisationNLopt never localises from the goal in NUSim (cost above threshold, global
+  resets), so the goal pose stays invalid and the keeper wanders up to 4.7 m from the centre; and
+  Yolo keeps reporting a ball near the penalty mark while the real one is out of view.
+  `nusim/keeperball` (vision ball, ground-truth localisation) separates them: 48 %, and the keeper
+  stays in goal (mean |y| 0.28 m).
+* **v4** (`2026-12-11_02-36-47`, from v3 `model_2000`): actor-only phantom balls (~one every 5 s,
+  1–10 camera frames, 0.5–5 m ahead) and longer localisation loss (lost at the start of 25 % of
+  episodes, stretches up to 12 s). `model_600`: 78 % on ground truth, 44 % with the vision ball,
+  23 % with full perception, i.e. no better than v3 on the perception tests so far. The
+  bottleneck there is perception, not the policy.
