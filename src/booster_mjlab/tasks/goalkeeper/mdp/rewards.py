@@ -164,6 +164,25 @@ def clear_velocity(
     return v.clamp(0.0, max_speed) * (in_danger & recent).float()
 
 
+def ball_toward_goal(
+    env: ManagerBasedRlEnv,
+    window_s: float = 1.0,
+    max_speed: float = 3.0,
+    command_name: str = "shot",
+) -> torch.Tensor:
+    """For ``window_s`` after a keeper touch, while the ball is in the danger zone: the ball's
+    speed towards the goal centre, clipped to ``[0, max_speed]`` (a touch that sends it goalwards)."""
+    shot = _shot(env, command_name)
+    in_danger = shot.clear_state[:, 1] > 0.5
+    recent = shot.since_touch < window_s
+    goal = torch.tensor([shot.cfg.goal_x, 0.0], device=env.device)
+    toward = goal - shot.ball_xy
+    toward = toward / torch.linalg.norm(toward, dim=-1, keepdim=True).clamp(min=1e-3)
+    ball = env.scene[shot.cfg.ball_name]
+    v = torch.sum(ball.data.root_link_lin_vel_w[:, :2] * toward, dim=-1)
+    return v.clamp(0.0, max_speed) * (in_danger & recent).float()
+
+
 def outside_area(
     env: ManagerBasedRlEnv,
     depth: float,

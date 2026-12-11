@@ -100,6 +100,7 @@ class ball_position_camera:
         self._period = torch.ones(self._n, dtype=torch.long, device=env.device)
         self._phase = torch.zeros(self._n, dtype=torch.long, device=env.device)
         self._needs_init = torch.ones(self._n, dtype=torch.bool, device=env.device)
+        self._prev_ball = torch.zeros(self._n, 3, device=env.device)
         self._last_step = -1
         robot: Entity = env.scene[p.get("robot_name", "robot")]
         ids, _ = robot.find_bodies(p.get("camera_body", "Head_2"))
@@ -129,7 +130,15 @@ class ball_position_camera:
             self._phantom_left[env_ids] = 0
 
     def _init_reset_envs(self, ball_w: torch.Tensor) -> None:
-        """Freshly reset envs start with a full, truthful buffer (ball seen at reset)."""
+        """Freshly reset envs start with a full, truthful buffer (ball seen at reset).
+
+        So does an env whose ball was teleported (a new shot or loose ball placed; no real roll
+        moves 0.3 m in one step): on a pitch the keeper would have watched the ball get there,
+        even to a spot that is now behind it or out of view.
+        """
+        jumped = torch.linalg.norm(ball_w - self._prev_ball, dim=-1) > 0.3
+        self._prev_ball = ball_w.clone()
+        self._needs_init |= jumped
         if not bool(self._needs_init.any()):
             return
         ids = self._needs_init.nonzero().squeeze(-1)

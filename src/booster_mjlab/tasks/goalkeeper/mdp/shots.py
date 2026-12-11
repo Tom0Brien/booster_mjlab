@@ -70,6 +70,12 @@ class ShotCommandCfg(CommandTermCfg):
         loose_angle: tuple[float, float] = (-math.radians(70.0), math.radians(70.0))
         loose_speed: tuple[float, float] = (0.0, 0.8)
         """Initial speed of a loose ball, in a uniformly random direction."""
+        loose_line_prob: float = 0.0
+        """Share of loose balls placed anywhere in ``loose_line_box`` (on and near the goal line)."""
+        loose_line_box: tuple[tuple[float, float], tuple[float, float]] = ((0.08, 1.2), (-1.3, 1.3))
+        loose_keeper_prob: float = 0.0
+        """Share of loose balls placed around the keeper at any bearing (beside or behind it too)."""
+        loose_keeper_distance: tuple[float, float] = (0.25, 0.9)
 
     ranges: Ranges = field(default_factory=Ranges)
 
@@ -247,6 +253,31 @@ class ShotCommand(CommandTerm):
                 [self.cfg.goal_x + ld * torch.cos(la), ld * torch.sin(la)], dim=-1
             )
             loose_start[:, 0] = loose_start[:, 0].clamp(min=self.cfg.goal_x + 0.4)
+            # On and near the goal line, and around the keeper (any bearing, so beside and behind).
+            mode = torch.rand(k, device=self.device)
+            on_line = mode < r.loose_line_prob
+            near_keeper = (mode >= r.loose_line_prob) & (
+                mode < r.loose_line_prob + r.loose_keeper_prob
+            )
+            (bx0, bx1), (by0, by1) = r.loose_line_box
+            line_start = torch.stack([self.cfg.goal_x + u((bx0, bx1)), u((by0, by1))], dim=-1)
+            # Read the keeper from qpos: after a reset event its body poses are not updated yet.
+            robot = self._env.scene[self.cfg.robot_name]
+            q = robot.data.data.qpos[env_ids][:, robot.indexing.free_joint_q_adr[:2]]
+            keeper_xy = q - self._env.scene.env_origins[env_ids, :2]
+            kd, kb = u(r.loose_keeper_distance), u((-math.pi, math.pi))
+            keeper_start = keeper_xy + torch.stack(
+                [kd * torch.cos(kb), kd * torch.sin(kb)], dim=-1
+            )
+            keeper_start[:, 0] = keeper_start[:, 0].clamp(min=self.cfg.goal_x + bx0)
+            keeper_start[:, 1] = keeper_start[:, 1].clamp(-2.0, 2.0)
+            loose_start = torch.where(on_line[:, None], line_start, loose_start)
+            loose_start = torch.where(near_keeper[:, None], keeper_start, loose_start)
+            # Keep clear of the posts.
+            by_post = loose_start[:, 1].abs() > 1.0
+            loose_start[:, 0] = torch.where(
+                by_post, loose_start[:, 0].clamp(min=self.cfg.goal_x + 0.25), loose_start[:, 0]
+            )
             # The "target" of a loose ball only sets its direction; the speed is set in _kick.
             heading = u((-math.pi, math.pi))
             loose_target = loose_start + torch.stack(

@@ -189,7 +189,11 @@ def goalkeeper_env_cfg(
         shot_cfg.track_clearance = True
         # Leave time after the shot for the clearance.
         shot_cfg.resampling_time_range = (6.5, 8.5)
-        shot_cfg.ranges.loose_prob = 0.25
+        # Loose balls: a third in the danger zone in front, a third on and near the goal line, a
+        # third around the keeper (beside or behind it), so it learns to play them out, not in.
+        shot_cfg.ranges.loose_prob = 0.4
+        shot_cfg.ranges.loose_line_prob = 0.35
+        shot_cfg.ranges.loose_keeper_prob = 0.35
 
     ##
     # Observations.
@@ -392,6 +396,12 @@ def goalkeeper_env_cfg(
                 "clear_velocity": RewardTermCfg(
                     func=mdp.clear_velocity,
                     weight=0.5,
+                    params={"window_s": 1.0, "max_speed": 3.0},
+                ),
+                # ...and the same speed towards our goal is penalised twice as hard.
+                "ball_toward_goal": RewardTermCfg(
+                    func=mdp.ball_toward_goal,
+                    weight=-1.0,
                     params={"window_s": 1.0, "max_speed": 3.0},
                 ),
                 # Clear, then come back: stay within half a metre of the penalty area.
