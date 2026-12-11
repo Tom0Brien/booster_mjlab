@@ -104,3 +104,8 @@ Level-3 shots in mjlab (`scripts/eval_goalkeeper`, 512 envs x 30 s):
 
 NUSim shot benchmark (NUSim main, ground truth, 35 on target): AMP m2200 80% and 89%, 0 falls;
 v3 70% and 78%. Installed in NUbots-keeper (`f6577990532`). Videos: `logs/videos/nusim_amp_m2200_{a,b}`.
+
+AMP m3000 (level 3): save 65%, but rougher (action rate 1.12, wobble 0.23, contact 9.5 /s, falls
+0.08/min), so the main run was stopped at m3000 and m2200 stays installed. Fine-tune from m2200 at
+level 3 with style weight 0.5 (was 0.4) and action_rate -0.1 (the walk's weight, was -0.05):
+`logs/rsl_rl/k1_goalkeeper_clear_amp/2026-12-11_14-22-17_ft2200_style05`.
