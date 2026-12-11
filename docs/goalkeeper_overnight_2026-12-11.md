@@ -123,3 +123,22 @@ Fine-tune results (level-3 shots):
 ft m1200 installed (NUbots-keeper `0e40377390b`): NUSim 88% and 80%, 0 falls,
 the same as m2200 in NUSim, with more saves on hard shots, less action rate and fewer falls in mjlab.
 m1499 saves more but wobbles and falls more. Videos: `logs/videos/nusim_ft05_m1200_{a,b}`.
+
+## Stationary balls beside / behind the keeper (scenario_goalkeeper, 64 runs x 12 s)
+
+cleared / own goal / still in the box:
+
+| situation | ft m1200 (installed) | loose ft m500 | loose ft m1100 |
+|---|---|---|---|
+| ball 0.35 m beside | 33/6/25 | 27/2/35 | 33/2/29 |
+| ball 0.7 m beside | 5/1/58 | 21/1/42 | 28/3/33 |
+| ball behind heels | 0/6/58 | 0/6/58 | 0/6/58 |
+| ball on line, keeper in front | 1/3/60 | 0/2/62 | 0/4/60 |
+| ball on line near post, keeper in front | 0/2/62 | 0/1/63 | 0/5/59 |
+| ball on line, keeper in goal behind it | 61/0/3 | 64/0/0 | 64/0/0 |
+| ball 1 m in front | 64/0/0 | 61/1/2 | 64/0/0 |
+
+Loose-ball fine-tune (`2026-12-11_17-56-14_ft1200_loose`, commit c61c17e: loose balls on the line and
+around the keeper, ball_toward_goal -1): better beside the keeper, no change behind it or with the ball on
+the line behind it. Level-3 eval in the new env, m1100 vs m1200: saves 67% vs 63%, own goals 46 vs 57,
+but rougher (action rate 0.97 vs 0.84, wobble 0.25 vs 0.20, falls 0.063 vs 0.027 /min). Not installed.
