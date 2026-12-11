@@ -27,6 +27,16 @@ from booster_mjlab.tasks.goalkeeper.mdp.shots import ShotCommand
 TASK = "Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1"
 
 
+def _shuffle_command(env, vy: float, period_s: float) -> torch.Tensor:
+    """Walk command for the moving-walk baseline: side-steps of ``vy`` m/s, alternating left and
+    right every half ``period_s``, so the walk shuffles across the goal like a keeper."""
+    t = env.episode_length_buf.float() * env.step_dt
+    sign = torch.where(torch.remainder(t, period_s) < period_s / 2, 1.0, -1.0)
+    cmd = torch.zeros(env.num_envs, 3, device=env.device)
+    cmd[:, 1] = vy * sign
+    return cmd
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint", type=Path)
@@ -36,6 +46,13 @@ def main() -> None:
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--json", type=Path, default=None)
+    parser.add_argument(
+        "--walk-shuffle",
+        type=float,
+        default=None,
+        metavar="VY",
+        help="Feed the actor a side-step command of VY m/s (for evaluating the original walk moving).",
+    )
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
@@ -45,6 +62,10 @@ def main() -> None:
     cur = env_cfg.curriculum["shot_difficulty"].params
     cur["start_level"] = len(cur["stages"]) - 1
     cur["min_contested"] = 10**12  # never re-judge
+    if args.walk_shuffle is not None:
+        term = env_cfg.observations["actor"].terms["command"]
+        term.func = _shuffle_command
+        term.params = {"vy": args.walk_shuffle, "period_s": 2.0}
     agent_cfg = load_rl_cfg(args.task)
     agent_cfg.init_checkpoint = None
     agent_cfg.actor_warmup_iterations = 0
