@@ -85,3 +85,22 @@ Nothing has been pushed.
 5. **Golden-vector test** (sim obs/actions replayed through the C++ obs builder) not done; the NUSim
    comparison of KEEPOBS against ground truth matched to ≤7 mm / 0.011 rad p95.
 6. Later: share the policy core between Walk and Keep; real-robot GetUp/CUSTOM mode handling.
+
+## Update (13:20): AMP clearing keeper from the walk
+
+`Mjlab-Goalkeeper-Clear-Amp-Flat-DA-Booster-K1`, trained from the walk (not v3) with the walk's AMP
+style reward (weight 0.4), run `logs/rsl_rl/k1_goalkeeper_clear_amp/2026-12-11_09-17-43`.
+
+Level-3 shots in mjlab (`scripts/eval_goalkeeper`, 512 envs x 30 s):
+
+| | walk side-stepping 0.4 m/s | AMP m1600 | AMP m2200 | v3 m1400 |
+|---|---|---|---|---|
+| save rate | - | 47% | 55% | 68% |
+| action rate | 0.61 | 0.89 | 1.02 | 1.78 |
+| ang vel xy (wobble) | 0.08 | 0.18 | 0.21 | 0.25 |
+| foot slip | 0.07 | 0.11 | 0.12 | 0.11 |
+| contact switches /s | 8.1 | 7.7 | 8.7 | 12.2 |
+| clears per save | - | 1.57 | 1.77 | 0.53 |
+
+NUSim shot benchmark (NUSim main, ground truth, 35 on target): AMP m2200 80% and 89%, 0 falls;
+v3 70% and 78%. Installed in NUbots-keeper (`f6577990532`). Videos: `logs/videos/nusim_amp_m2200_{a,b}`.
