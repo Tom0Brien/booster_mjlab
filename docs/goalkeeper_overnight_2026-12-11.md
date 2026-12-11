@@ -109,3 +109,17 @@ AMP m3000 (level 3): save 65%, but rougher (action rate 1.12, wobble 0.23, conta
 0.08/min), so the main run was stopped at m3000 and m2200 stays installed. Fine-tune from m2200 at
 level 3 with style weight 0.5 (was 0.4) and action_rate -0.1 (the walk's weight, was -0.05):
 `logs/rsl_rl/k1_goalkeeper_clear_amp/2026-12-11_14-22-17_ft2200_style05`.
+
+Fine-tune results (level-3 shots):
+
+| | m2200 | ft m600 | ft m1200 | ft m1499 |
+|---|---|---|---|---|
+| save rate | 55% | 59% | 66% | 70% |
+| action rate | 1.02 | 0.98 | 0.91 | 0.99 |
+| ang vel xy | 0.21 | 0.21 | 0.21 | 0.23 |
+| contact switches /s | 8.7 | 8.8 | 8.6 | 8.4 |
+| falls /min | 0.066 | 0.098 | 0.039 | 0.090 |
+
+ft m1200 installed (NUbots-keeper `0e40377390b`): NUSim 88% and 80%, 0 falls,
+the same as m2200 in NUSim, with more saves on hard shots, less action rate and fewer falls in mjlab.
+m1499 saves more but wobbles and falls more. Videos: `logs/videos/nusim_ft05_m1200_{a,b}`.
