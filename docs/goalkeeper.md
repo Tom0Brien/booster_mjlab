@@ -189,3 +189,57 @@ Set these from the real detector. The camera axis and FOV in particular are gues
   episodes, stretches up to 12 s). `model_600`: 78 % on ground truth, 44 % with the vision ball,
   23 % with full perception, i.e. no better than v3 on the perception tests so far. The
   bottleneck there is perception, not the policy.
+
+## Perception fine-tune from ft m1200
+
+`Mjlab-Goalkeeper-Perception-Amp-Flat-DA-Booster-K1` gives the actor and head a shared ball track.
+The simulated head follows an accepted measurement and resumes the general field scan after two
+seconds without one. Placing a shot outside the camera view leaves the existing track and its
+history intact. A new episode starts with the same 3 m forward prior as Keep. The critic retains
+privileged ball information.
+
+The camera samples the measured head pose at 27–30 Hz with the NUSim head camera's field of view.
+Measurements arrive one policy tick later. The simulator approximates the deployed filter with a
+constant-velocity alpha-beta tracker, two-frame reacquisition and 100 ms of extrapolation for the
+actor. Near-foot misses, occasional large position errors and small per-episode calibration offsets
+affect accepted tracks. These are simulation parameters. The NUSim comparison uses the C++ head
+controller, YOLO and BallLocalisation.
+
+The pilot used the following training command.
+
+```bash
+uv run train Mjlab-Goalkeeper-Perception-Amp-Flat-DA-Booster-K1 \
+  --env.scene.num-envs 2048 --agent.resume True \
+  --agent.load-run 2026-12-11_14-22-17_ft2200_style05 --agent.load-checkpoint model_1200.pt \
+  --agent.run-name perception_pilot --agent.logger tensorboard \
+  --agent.max-iterations 201 --agent.save-interval 50 \
+  --agent.algorithm.learning-rate 0.00003 --agent.algorithm.schedule fixed
+```
+
+This task warm-starts the actor, critic and AMP discriminator with fresh optimizers. It uses
+ft m1200's 0.5 style weight, −0.1 action-rate cost, action and joint acceleration costs, and
+level-3 shot distribution. The exported actor still consumes 88 floats.
+
+The 201-update pilot and ft m1200 each faced the same 80 NUSim shot placements across seeds 1
+and 17. NUSim used YOLO, the image-time ball filter, the general Look controller with a 2 s
+search timeout, and ground-truth field localisation. Median camera throughput was 30 fps in
+each run. Both keepers saved 45 shots and stayed upright. The pilot conceded 20 and ft m1200
+conceded 19. In the separate deterministic mjlab rollout (256 environments, 1,200 steps, seed
+19), mean squared action change fell from 1.033 to 0.823, joint acceleration RMS from 55.7
+to 46.6, and foot slip from 0.136 to 0.119.
+
+On the 22 matched NUSim shots where both keepers needed a lateral adjustment of at least
+0.35 m and exceeded 0.15 m/s toward the target before the ball came within 0.35 m of their
+fore-aft position, median response time was 0.50 s for ft m1200 and 0.68 s for the pilot.
+This measures response during a shot. Measuring maximum strafe speed requires a separate
+locomotion trial.
+
+### Goalkeeper search timeout
+
+The hardware test baseline is ft m1200 with the shared Look controller and a 2.0 s
+search timeout measured from the last accepted ball image. In NUSim, the same 80
+shots (seeds 1 and 17) were presented to ft m1200 with YOLO ball tracking and
+ground-truth field localisation. At 2.0 s it acquired 63 placements before launch,
+saved 45, conceded 19 and had zero falls. At 0.75 s it acquired 67, saved 43,
+conceded 23 and also had zero falls. The shorter timeout did not improve saves on
+either seed. Physical K1 performance and recovery handoff remain unverified.

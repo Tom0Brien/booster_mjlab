@@ -22,6 +22,7 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 
 import booster_mjlab.tasks  # noqa: F401  (registers the tasks)
+from booster_mjlab.tasks.goalkeeper.mdp.perception import TrackedBall
 from booster_mjlab.tasks.goalkeeper.mdp.shots import ShotCommand
 
 TASK = "Mjlab-Goalkeeper-Clear-Flat-DA-Booster-K1"
@@ -108,6 +109,9 @@ def main() -> None:
         )
     }
     heights: list[torch.Tensor] = []
+    track = env.observation_manager.get_term_cfg("actor", "ball").func
+    ball = env.scene["ball"]
+    approach_rows = []
     prev_contact = None
     n = env.num_envs
     dt = env.step_dt
@@ -149,11 +153,23 @@ def main() -> None:
             v_foot = torch.linalg.norm(d.site_lin_vel_w[:, foot_sites, :2], dim=-1)
             smooth["foot_slip"] += float((v_foot * contact).sum(dim=1).mean())
             if prev_contact is not None:
-                smooth["contact_switch_hz"] += float(
-                    (contact != prev_contact).float().sum(dim=1).mean()
-                ) / dt
+                smooth["contact_switch_hz"] += (
+                    float((contact != prev_contact).float().sum(dim=1).mean()) / dt
+                )
             prev_contact = contact
             heights.append(d.root_link_pos_w[:, 2].clone())
+            if isinstance(track, TrackedBall):
+                true_ball = ball.data.root_link_pos_w
+                approach = (
+                    shot.in_flight
+                    & (true_ball[:, 0] - d.root_link_pos_w[:, 0] > 0.35)
+                    & (ball.data.root_link_lin_vel_w[:, 0] < -0.65)
+                )
+                age = (env.common_step_counter - track.exposure) * dt
+                error = (track.history[:, track.index, :2] - true_ball[:, :2]).norm(
+                    dim=-1
+                )
+                approach_rows.append(torch.stack((approach, age, error), dim=-1))
 
     for k in smooth:
         smooth[k] /= args.steps
@@ -163,6 +179,9 @@ def main() -> None:
     result = {
         "checkpoint": str(args.checkpoint),
         "task": args.task,
+        "seed": args.seed,
+        "num_envs": n,
+        "steps": args.steps,
         "sim_minutes": sim_s / 60.0,
         **totals,
         "save_rate": totals["saved"] / max(contested, 1.0),
@@ -173,6 +192,15 @@ def main() -> None:
         "base_height_p1": float(torch.quantile(h.flatten()[::7], 0.01)),
         "base_height_mean": float(h.mean()),
     }
+    if approach_rows:
+        samples = torch.cat(approach_rows)
+        samples = samples[samples[:, 0].bool()]
+        result["approach_samples"] = len(samples)
+        if len(samples):
+            result["approach_stale_1s_fraction"] = float((samples[:, 1] > 1.0).float().mean())
+            fresh = samples[samples[:, 1] < 0.15, 2]
+            if len(fresh):
+                result["approach_fresh_error_median_m"] = float(fresh.median())
     width = max(len(k) for k in result)
     for k, v in result.items():
         print(f"{k:<{width}}  {v:.4g}" if isinstance(v, float) else f"{k:<{width}}  {v}")

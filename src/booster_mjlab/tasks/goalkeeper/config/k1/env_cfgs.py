@@ -41,6 +41,7 @@ from booster_mjlab.robots.booster_k1.k1_constants import (
     get_k1_robot_cfg,
 )
 from booster_mjlab.tasks.goalkeeper import mdp
+from booster_mjlab.tasks.goalkeeper.mdp.perception import TrackedBall
 from booster_mjlab.tasks.velocity.config.k1.env_cfgs import booster_k1_flat_env_cfg
 
 # Clearing variant smoothness weights (see goalkeeper_env_cfg).
@@ -501,4 +502,22 @@ def goalkeeper_env_cfg(
         cfg.terminations.pop("illegal_contact", None)
         cfg.events.pop("push_robot", None)
 
+    return cfg
+
+
+def goalkeeper_perception_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Keep the ft m1200 task and motion costs. Change only the actor's ball and gaze."""
+    cfg = goalkeeper_env_cfg(play=play, clear=True, amp=True)
+    cfg.observations["actor"].terms["ball"] = ObservationTermCfg(
+        func=TrackedBall, params={"radius": get_ball_radius(BALL_SIZE)}
+    )
+    cfg.actions["joint_pos"].head_tracker.perceived_track = True
+    # Match the saved ft2200_style05 configuration before the separate loose-ball experiment.
+    shot = cfg.commands["shot"]
+    shot.ranges.loose_prob = 0.25
+    shot.ranges.loose_line_prob = 0.0
+    shot.ranges.loose_keeper_prob = 0.0
+    cfg.rewards.pop("ball_toward_goal")
+    cfg.rewards["action_rate"].weight = -0.1
+    cfg.curriculum["shot_difficulty"].params["start_level"] = 3
     return cfg
