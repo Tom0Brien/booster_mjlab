@@ -5,6 +5,58 @@ Fine-tunes the NUbots K1 walk (`NUbots/module/skill/Walk/data/k1_walk_mjlab.onnx
 goalkeeper that stays on its feet. It gets one extra observation: the ball's position relative
 to the robot.
 
+## Stand-and-strafe baseline for the K1
+
+The standalone test role can use `k1_goalkeeper_intercept.onnx`. This model runs the original
+75-input K1 walk, with its trained weights and normalisation frozen. Start near the middle
+of the goal facing the field. A small controller estimates the incoming ball's crossing
+from the existing 0.3 s track and asks the walk for lateral velocity up to 0.32 m/s.
+Forward and yaw commands are zero. A held track, a receding ball, or a predicted crossing
+within 10 cm of the body calls for standing. Positioning before play is external to this model.
+
+Export the model for the 88-input C++ Keep interface with:
+
+```sh
+uv run python -m booster_mjlab.scripts.export_intercept_walk \
+    checkpoints/k1_walk_mjlab.onnx checkpoints/k1_goalkeeper_intercept.onnx
+```
+
+Reproduce the simulator trial with the walk imported from that same ONNX:
+
+```sh
+uv run python -m booster_mjlab.scripts.import_onnx_policy \
+    checkpoints/k1_walk_mjlab.onnx checkpoints/walk_88.pt --extra-obs 13
+uv run python -m booster_mjlab.scripts.eval_goalkeeper checkpoints/walk_88.pt \
+    --task Mjlab-Goalkeeper-Perception-Amp-Flat-DA-Booster-K1 --ready-trial \
+    --intercept-walk --num-envs 256 --steps 1200 --seed 19
+```
+
+### Simulation results, 14 December 2026
+
+Each row covers two seeds (19 and 37), 256 robots per seed and 24 seconds per robot.
+The keeper starts near goal centre and faces 2–4 m rolls with nominal arrival speeds of
+0.5–1 m/s. The camera model, gait randomisation and pushes are active. Save percentage
+is saves / (saves + goals). The simulator counts a save only after a touch. Different
+policies can resolve different numbers of shots on the same seed. Early terminations
+count all non-timeout episode ends.
+
+| Controller | Saved / contested | Early terminations | Joint acceleration RMS | Foot slip metric |
+|---|---:|---:|---:|---:|
+| Walk holding position | 414 / 1436 (28.8%) | 0 | 11.9 | 0.017 |
+| Intercept, 0.32 m/s | 445 / 1436 (31.0%) | 0 | 13.3 | 0.020 |
+| Intercept, 0.40 m/s | 461 / 1447 (31.9%) | 0 | 14.3 | 0.022 |
+| Perception m200 | 1329 / 1609 (82.6%) | 12 | 51.2 | 0.127 |
+
+The 0.32 m/s cap prioritises gait quality. During sustained requests of at least 0.15 m/s
+for 0.2 s, measured mean lateral velocity was 0.09 m/s right and 0.11 m/s left on seed 37.
+The lower whole-trial motion metrics include time spent standing. On the original level-3
+distribution (wider starts, faster shots and loose balls), the selected baseline had zero
+early terminations over another 102.4 robot-minutes and saved 68 of 406 contested shots.
+A separate sustained-gait test (`--walk-shuffle` on seed 37) reversed the lateral command
+every second, including between shots. Over 102.4 robot-minutes at each speed, the walk
+had one early termination at 0.32 m/s and six at 0.40 m/s. K1 gait stability still requires
+a physical trial.
+
 ## Pipeline
 
 ```bash

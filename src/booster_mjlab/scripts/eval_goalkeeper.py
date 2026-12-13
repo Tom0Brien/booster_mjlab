@@ -22,6 +22,10 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 
 import booster_mjlab.tasks  # noqa: F401  (registers the tasks)
+from booster_mjlab.tasks.goalkeeper.intercept import (
+    DEFAULT_STRAFE_SPEED,
+    intercept_command,
+)
 from booster_mjlab.tasks.goalkeeper.mdp.perception import TrackedBall
 from booster_mjlab.tasks.goalkeeper.mdp.shots import ShotCommand
 
@@ -54,7 +58,23 @@ def main() -> None:
         metavar="VY",
         help="Feed the actor a side-step command of VY m/s (for evaluating the original walk moving).",
     )
+    parser.add_argument(
+        "--intercept-walk", action="store_true",
+        help="Feed a walk widened to 88 inputs the lateral intercept command.",
+    )
+    parser.add_argument(
+        "--ready-trial", action="store_true",
+        help="Face the field near goal centre and use level-0 shots without loose balls.",
+    )
+    parser.add_argument(
+        "--intercept-speed", type=float, default=DEFAULT_STRAFE_SPEED,
+        help="Maximum lateral speed for --intercept-walk (m/s).",
+    )
     args = parser.parse_args()
+    if args.intercept_speed <= 0:
+        parser.error("intercept speed must be positive")
+    if args.intercept_walk and args.walk_shuffle is not None:
+        parser.error("choose a single walk controller")
 
     torch.manual_seed(args.seed)
     env_cfg = load_env_cfg(args.task)
@@ -62,6 +82,13 @@ def main() -> None:
     env_cfg.seed = args.seed
     cur = env_cfg.curriculum["shot_difficulty"].params
     cur["start_level"] = len(cur["stages"]) - 1
+    if args.ready_trial:
+        pose = env_cfg.events["reset_base"].params["pose_range"]
+        pose.update(x=(0.3, 0.5), y=(-0.15, 0.15), yaw=(-0.10, 0.10))
+        cur["start_level"] = 0
+        shot_cfg = env_cfg.commands["shot"]
+        shot_cfg.track_clearance = False
+        shot_cfg.ranges.loose_prob = 0.0
     cur["min_contested"] = 10**12  # never re-judge
     if args.walk_shuffle is not None:
         term = env_cfg.observations["actor"].terms["command"]
@@ -116,11 +143,29 @@ def main() -> None:
     n = env.num_envs
     dt = env.step_dt
 
+    # Measure actual motion after a sustained lateral request in each direction.
+    strafe_ticks = torch.zeros(n, dtype=torch.int, device=env.device)
+    strafe_samples = torch.zeros(2, device=env.device)
+    strafe_speed_sum = torch.zeros_like(strafe_samples)
     obs = wrapped.get_observations()
     with torch.inference_mode():
         for _ in range(args.steps):
+            if args.intercept_walk:
+                command = intercept_command(obs["actor"], args.intercept_speed)
+                obs["actor"][:, 72:75] = command
+                lateral = command[:, 1]
+                sign = torch.sign(lateral).int()
+                streak = torch.where(strafe_ticks.sign() == sign, strafe_ticks + sign, sign)
+                strafe_ticks = torch.where(lateral.abs() >= 0.15, streak, 0)
+                # Sample velocity before stepping to avoid post-reset states.
+                moving = torch.stack((strafe_ticks <= -10, strafe_ticks >= 10))
+                vy = robot.data.root_link_lin_vel_b[:, 1]
+                strafe_speed_sum += (moving * vy).sum(dim=1)
+                strafe_samples += moving.sum(dim=1)
             actions = policy(obs)
             obs, _, dones, extras = wrapped.step(actions)
+            if args.intercept_walk:
+                strafe_ticks.masked_fill_(dones.bool(), 0)
             o = shot.outcomes()
             totals["saved"] += float(o.saved.sum())
             totals["conceded"] += float(o.conceded.sum() + o.own_goal.sum())
@@ -178,6 +223,10 @@ def main() -> None:
     sim_s = args.steps * dt * n
     result = {
         "checkpoint": str(args.checkpoint),
+        "intercept_walk": args.intercept_walk,
+        "ready_trial": args.ready_trial,
+        "walk_shuffle": args.walk_shuffle,
+        "intercept_speed": args.intercept_speed if args.intercept_walk else None,
         "task": args.task,
         "seed": args.seed,
         "num_envs": n,
@@ -192,6 +241,12 @@ def main() -> None:
         "base_height_p1": float(torch.quantile(h.flatten()[::7], 0.01)),
         "base_height_mean": float(h.mean()),
     }
+    if args.intercept_walk:
+        for index, direction in enumerate(("right", "left")):
+            count = int(strafe_samples[index])
+            result[f"strafe_{direction}_samples"] = count
+            if count:
+                result[f"strafe_{direction}_mean_vy_m_s"] = float(strafe_speed_sum[index]) / count
     if approach_rows:
         samples = torch.cat(approach_rows)
         samples = samples[samples[:, 0].bool()]
