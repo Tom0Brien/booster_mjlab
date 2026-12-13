@@ -136,6 +136,11 @@ def main() -> None:
         )
     }
     shot_motion = torch.zeros(3, device=env.device)  # field x speed, y speed, sample count
+    term = env.termination_manager
+    early_causes = {
+        name: torch.zeros((), dtype=torch.long, device=env.device)
+        for name in term.active_terms if not term.get_term_cfg(name).time_out
+    }
     heights: list[torch.Tensor] = []
     track = env.observation_manager.get_term_cfg("actor", "ball").func
     ball = env.scene["ball"]
@@ -175,9 +180,10 @@ def main() -> None:
             totals["cleared"] += float(o.cleared.sum())
             totals["own_goal"] += float(o.own_goal.sum())
             totals["loose_in_danger_s"] += float(o.loose_in_danger.sum()) * dt
-            term = env.termination_manager
-            timeout = term.time_outs
-            totals["falls"] += float((dones.bool() & ~timeout).sum())
+            early_end = dones.bool() & ~term.time_outs
+            totals["falls"] += float(early_end.sum())
+            for name, count in early_causes.items():
+                count += (early_end & term.get_term(name)).sum()
 
             am = env.action_manager
             smooth["action_rate"] += float(
@@ -239,6 +245,7 @@ def main() -> None:
         **totals,
         "save_rate": totals["saved"] / max(contested, 1.0),
         "falls_per_min": totals["falls"] / (sim_s / 60.0),
+        "early_end_causes": {name: int(count) for name, count in early_causes.items()},
         "clears_per_save": totals["cleared"] / max(totals["saved"], 1.0),
         "loose_s_per_min": totals["loose_in_danger_s"] / (sim_s / 60.0),
         **smooth,

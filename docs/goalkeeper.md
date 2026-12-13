@@ -68,6 +68,31 @@ V1 and v2 have 77 inputs. Append eleven zero-weight inputs with `import_onnx_pol
 --extra-obs 11` to evaluate them through the 88-input interface. Their actions matched their
 original checkpoints on 256 test inputs.
 
+### Gait-focused follow-up
+
+The second pilot also started from v3 m1400. It used the same seven reward terms,
+increased the penalties for joint-action change (−0.25), foot slip (−1) and early
+termination (−1600), and trained against level-2 shots. It used 101 updates with a
+fixed learning rate of 0.00002 and the same 25-update critic warm-up.
+
+Both policies faced slow shots on seeds 19 and 37 and fast shots on seeds 73 and 91.
+Each row covers 204.8 simulated robot-minutes. Speed columns average absolute field
+velocity during on-target shots.
+
+| Shots | Policy | Saved / contested | Early ends | Joint acceleration RMS | Foot slip | Across-goal / depth speed (m/s) |
+|---|---|---:|---:|---:|---:|---:|
+| Slow | v3 m1400 | 1850 / 2297 (80.5%) | 0 | 53.6 | 0.106 | 0.25 / 0.14 |
+| Slow | Gait-focused PPO m100 | 2025 / 2359 (85.8%) | 3 | 56.5 | 0.108 | 0.29 / 0.16 |
+| Fast | v3 m1400 | 654 / 1478 (44.2%) | 5 | 54.6 | 0.114 | 0.29 / 0.14 |
+| Fast | Gait-focused PPO m100 | 763 / 1485 (51.4%) | 2 | 54.2 | 0.111 | 0.29 / 0.14 |
+
+All five early ends for m100 triggered the low-base condition. One slow-shot episode
+also triggered the orientation limit. The gait-focused checkpoint is the leading learned
+candidate for a controlled robot trial. It improved saves on both shot distributions and
+reduced joint acceleration and slip on slow shots relative to the first save-only pilot.
+V3 remains the comparison for standing stability on slow shots. Neither simulation
+comparison measures physical robot gait stability.
+
 ## Stand-and-strafe baseline for the K1
 
 The standalone test role can use `k1_goalkeeper_intercept.onnx`. This model runs the original
