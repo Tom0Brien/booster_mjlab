@@ -5,6 +5,69 @@ Fine-tunes the NUbots K1 walk (`NUbots/module/skill/Walk/data/k1_walk_mjlab.onnx
 goalkeeper that stays on its feet. It gets one extra observation: the ball's position relative
 to the robot.
 
+## Learned save-only keeper
+
+`Mjlab-Goalkeeper-Save-Only-Flat-DA-Booster-K1` trains the joint-action policy with PPO.
+The keeper starts near the goal centre facing the field. The actor and Look share the camera
+ball track. The critic can see the simulated shot. Shots start at curriculum level 0 and
+progress on contested save rate. Loose-ball placements and post-save clearance tracking are off.
+
+| Reward | Weight before the 0.02 s step scaling |
+|---|---:|
+| On-target save after touching the ball | +400 |
+| Goal conceded | −500 |
+| Lateral alignment with the predicted crossing during an on-target shot | +2 |
+| Fall, low base or illegal contact terminating the episode | −1000 |
+| Squared depth error from 0.4 m in front of goal plus heading error | −1 |
+| Squared joint-action change | −0.1 |
+| Squared foot slip during ground contact | −0.25 |
+
+The depth and heading cost leaves side steps free. The policy gets no bonus for a touch
+alone. The actor still accepts 88 floats and outputs the same 22 joint actions.
+
+The pilot starts from v3 m1400, a keeper trained before clearance was introduced.
+It carries over the actor and critic, resets the optimizer and exploration standard
+deviation, and spends the first 25 updates adapting the critic.
+
+```sh
+uv run train Mjlab-Goalkeeper-Save-Only-Flat-DA-Booster-K1 \
+    --env.scene.num-envs 1024 --agent.init-checkpoint checkpoints/gk_v3m1400.pt \
+    --agent.actor-warmup-iterations 25 --agent.algorithm.learning-rate 0.00005 \
+    --agent.algorithm.schedule fixed --agent.max-iterations 151 --agent.save-interval 50 \
+    --agent.run-name save_only_pilot --agent.logger tensorboard
+```
+
+### PPO pilot and historical comparison
+
+The pilot completed 151 PPO updates (3,710,976 environment steps) at curriculum level 0.
+All six policies faced the same level-0 shot distribution, camera corruption and robot
+randomisation using seeds 19 and 37, 256 environments and 1,200 steps per seed. Each policy
+accumulated 204.8 robot-minutes. Outcomes can diverge after contacts and resets. Save rate
+is touched saves / (touched saves + goals), including for v1, whose original training used
+a looser definition. Early ends count all non-timeout terminations.
+
+| Policy | Saved / contested | Early ends | Joint acceleration RMS | Mean absolute across-goal / depth speed during on-target shots (m/s) |
+|---|---:|---:|---:|---:|
+| First-run v1 m2200 | 1560 / 2243 (69.5%) | 2 | 40.5 | 0.22 / 0.10 |
+| v2 m800 | 1435 / 2222 (64.6%) | 7 | 42.6 | 0.22 / 0.13 |
+| v3 m1400 (pilot starting point) | 1850 / 2297 (80.5%) | 0 | 53.6 | 0.25 / 0.14 |
+| New save-only PPO m150 | 2069 / 2343 (88.3%) | 3 | 62.3 | 0.28 / 0.19 |
+| Perception m200 | 1839 / 2317 (79.4%) | 12 | 55.1 | 0.28 / 0.32 |
+| Frozen strafe baseline | 667 / 2083 (32.0%) | 1 | 13.7 | 0.06 / 0.03 |
+
+A held-out stress test used the full level-3 distribution (2–6 m, up to ±60°, nominal arrival
+1–3.5 m/s), seed 73, 192 environments and 1,600 steps per policy. V1 saved 232/730 with
+12 early ends. V3 saved 312/714 with one early end. The new pilot saved 310/723 with seven
+early ends. Among the learned candidates, v3 m1400 is the stronger starting point for a
+stability-first trial. Hardware gait stability remains unverified.
+
+To reproduce the slow-shot evaluation, run `booster_mjlab.scripts.eval_goalkeeper` with
+the save-only task, `--ready-trial --num-envs 256 --steps 1200 --seed 19`, then seed 37.
+For the fast-shot test omit `--ready-trial` and use `--num-envs 192 --steps 1600 --seed 73`.
+V1 and v2 have 77 inputs. Append eleven zero-weight inputs with `import_onnx_policy
+--extra-obs 11` to evaluate them through the 88-input interface. Their actions matched their
+original checkpoints on 256 test inputs.
+
 ## Stand-and-strafe baseline for the K1
 
 The standalone test role can use `k1_goalkeeper_intercept.onnx`. This model runs the original

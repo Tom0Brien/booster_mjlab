@@ -103,6 +103,13 @@ def guard_position(
     return torch.exp(-err_sq / std**2) * idle.float()
 
 
+def goal_line_deviation(env: ManagerBasedRlEnv, depth: float = 0.4) -> torch.Tensor:
+    """Leave lateral movement free while keeping the robot near its line, facing play."""
+    depth_error = _robot_xy(env, _ROBOT)[:, 0] - depth
+    yaw = env.scene[_ROBOT.name].data.heading_w
+    return depth_error.square() + 2.0 * (1.0 - torch.cos(yaw))
+
+
 def face_field(
     env: ManagerBasedRlEnv, std: float, asset_cfg: SceneEntityCfg = _ROBOT
 ) -> torch.Tensor:

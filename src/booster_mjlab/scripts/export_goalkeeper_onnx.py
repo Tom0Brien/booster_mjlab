@@ -41,7 +41,9 @@ def main() -> None:
     env = ManagerBasedRlEnv(cfg=env_cfg, device=args.device)
     wrapped = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     runner = load_runner_cls(TASK)(wrapped, asdict(agent_cfg), device=args.device)
-    runner.load(str(args.checkpoint), load_cfg={"actor": True}, strict=True)
+    runner.load(
+        str(args.checkpoint), load_cfg={"actor": True}, strict=True, map_location=args.device
+    )
 
     with tempfile.TemporaryDirectory() as tmp:
         runner.export_policy_to_onnx(tmp, "policy.onnx")

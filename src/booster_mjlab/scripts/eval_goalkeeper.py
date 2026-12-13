@@ -135,6 +135,7 @@ def main() -> None:
             "contact_switch_hz",
         )
     }
+    shot_motion = torch.zeros(3, device=env.device)  # field x speed, y speed, sample count
     heights: list[torch.Tensor] = []
     track = env.observation_manager.get_term_cfg("actor", "ball").func
     ball = env.scene["ball"]
@@ -186,6 +187,9 @@ def main() -> None:
                 torch.abs(am.action - 2 * am.prev_action + am.prev_prev_action).mean()
             )
             d = robot.data
+            on_shot = shot.in_flight & shot.on_target & ~dones.bool()
+            shot_motion[:2] += (d.root_link_lin_vel_w[:, :2].abs() * on_shot[:, None]).sum(dim=0)
+            shot_motion[2] += on_shot.sum()
             smooth["joint_vel_rms"] += float(torch.square(d.joint_vel).mean().sqrt())
             smooth["joint_acc_rms"] += float(torch.square(d.joint_acc).mean().sqrt())
             smooth["torque_rms"] += float(
@@ -241,6 +245,10 @@ def main() -> None:
         "base_height_p1": float(torch.quantile(h.flatten()[::7], 0.01)),
         "base_height_mean": float(h.mean()),
     }
+    if shot_motion[2] > 0:
+        depth_speed, lateral_speed = (shot_motion[:2] / shot_motion[2]).tolist()
+        result["on_shot_abs_depth_speed_m_s"] = depth_speed
+        result["on_shot_abs_lateral_speed_m_s"] = lateral_speed
     if args.intercept_walk:
         for index, direction in enumerate(("right", "left")):
             count = int(strafe_samples[index])

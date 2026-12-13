@@ -505,13 +505,17 @@ def goalkeeper_env_cfg(
     return cfg
 
 
-def goalkeeper_perception_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-    """Keep the ft m1200 task and motion costs. Change only the actor's ball and gaze."""
-    cfg = goalkeeper_env_cfg(play=play, clear=True, amp=True)
+def _use_tracked_ball(cfg: ManagerBasedRlEnvCfg) -> None:
     cfg.observations["actor"].terms["ball"] = ObservationTermCfg(
         func=TrackedBall, params={"radius": get_ball_radius(BALL_SIZE)}
     )
     cfg.actions["joint_pos"].head_tracker.perceived_track = True
+
+
+def goalkeeper_perception_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Keep the ft m1200 task and motion costs. Change only the actor's ball and gaze."""
+    cfg = goalkeeper_env_cfg(play=play, clear=True, amp=True)
+    _use_tracked_ball(cfg)
     # Match the saved ft2200_style05 configuration before the separate loose-ball experiment.
     shot = cfg.commands["shot"]
     shot.ranges.loose_prob = 0.25
@@ -520,4 +524,28 @@ def goalkeeper_perception_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     cfg.rewards.pop("ball_toward_goal")
     cfg.rewards["action_rate"].weight = -0.1
     cfg.curriculum["shot_difficulty"].params["start_level"] = 3
+    return cfg
+
+
+def goalkeeper_save_only_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+    """Defend from a ready stance. A touched save ends the keeper's job for that shot."""
+    cfg = goalkeeper_env_cfg(play=play)
+    _use_tracked_ball(cfg)
+    pose = cfg.events["reset_base"].params["pose_range"]
+    pose.update(x=(0.3, 0.5), y=(-0.15, 0.15), yaw=(-0.1, 0.1))
+    cfg.rewards = {
+        name: cfg.rewards[name]
+        for name in (
+            "shot_saved",
+            "goal_conceded",
+            "intercept_alignment",
+            "terminated",
+            "action_rate",
+            "feet_slip",
+        )
+    }
+    cfg.rewards["goal_line_deviation"] = RewardTermCfg(
+        func=mdp.goal_line_deviation, weight=-1.0
+    )
+    cfg.rewards["action_rate"].weight = -0.1
     return cfg

@@ -111,3 +111,16 @@ def test_curriculum_advances_on_save_rate():
     assert run(60, 80, 20)["level"] == 2
     assert term.cfg.ranges.target_spread == 1.2
     assert run(100, 100, 0)["level"] == 2  # no stage past the last
+
+
+def test_save_only_task_scores_saves_and_intercepts():
+    from mjlab.tasks.registry import load_env_cfg
+
+    cfg = load_env_cfg("Mjlab-Goalkeeper-Save-Only-Flat-DA-Booster-K1")
+    shot = cfg.commands["shot"]
+    assert not shot.track_clearance and shot.ranges.loose_prob == 0.0
+    assert "clear_state" not in cfg.observations["critic"].terms
+    assert {name for name, term in cfg.rewards.items() if term.weight > 0} == {
+        "shot_saved", "intercept_alignment",
+    }
+    assert cfg.rewards["terminated"].weight < cfg.rewards["goal_conceded"].weight < 0
