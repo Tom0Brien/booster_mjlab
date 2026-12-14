@@ -549,3 +549,20 @@ def goalkeeper_save_only_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     )
     cfg.rewards["action_rate"].weight = -0.1
     return cfg
+
+
+def goalkeeper_scratch_env_cfg(play: bool = False, progress: bool = False) -> ManagerBasedRlEnvCfg:
+    """Save-only keeper with a dense upright cost while a random actor learns to stand."""
+    cfg = goalkeeper_save_only_env_cfg(play)
+    cfg.rewards["intercept_alignment"].weight = 4.0
+    cfg.rewards["flat_orientation"] = RewardTermCfg(
+        func=vel_mdp.flat_orientation_l2, weight=-3.0
+    )
+    cfg.rewards["feet_slip"].weight = -0.6
+    if progress:
+        cfg.rewards["intercept_progress"] = RewardTermCfg(
+            func=mdp.intercept_progress, weight=7.0
+        )
+        cfg.rewards["intercept_alignment"].params["std"] = 0.45
+        cfg.curriculum["shot_difficulty"].params["start_level"] = 1
+    return cfg

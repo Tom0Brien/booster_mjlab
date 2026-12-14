@@ -19,6 +19,7 @@ from .env_cfgs import (
     goalkeeper_env_cfg,
     goalkeeper_perception_env_cfg,
     goalkeeper_save_only_env_cfg,
+    goalkeeper_scratch_env_cfg,
 )
 from .rl_cfg import goalkeeper_amp_runner_cfg, goalkeeper_runner_cfg
 
@@ -71,3 +72,18 @@ register_mjlab_task(
     rl_cfg=_save_only_rl,
     runner_cls=GoalkeeperOnPolicyRunner,
 )
+
+_scratch_rl = goalkeeper_runner_cfg()
+_scratch_rl.experiment_name = "k1_goalkeeper_scratch"
+_scratch_rl.actor_warmup_iterations = 0
+_scratch_rl.algorithm.learning_rate = 0.0005
+_scratch_rl.algorithm.desired_kl = 0.01
+_scratch_rl.actor.distribution_cfg.update(init_std=0.5, std_range=(0.08, 0.7))
+for suffix, progress in (("", False), ("-Progress", True)):
+    register_mjlab_task(
+        task_id=f"Mjlab-Goalkeeper-Scratch{suffix}-Flat-DA-Booster-K1",
+        env_cfg=goalkeeper_scratch_env_cfg(progress=progress),
+        play_env_cfg=goalkeeper_scratch_env_cfg(play=True, progress=progress),
+        rl_cfg=_scratch_rl,
+        runner_cls=GoalkeeperOnPolicyRunner,
+    )

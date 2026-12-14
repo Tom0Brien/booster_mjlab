@@ -72,6 +72,18 @@ def intercept_alignment(
     return torch.exp(-torch.square(err) / std**2) * active.float()
 
 
+def intercept_progress(env: ManagerBasedRlEnv, command_name: str = "shot") -> torch.Tensor:
+    """Lateral speed toward the crossing, tapering smoothly near coverage."""
+    shot = _shot(env, command_name)
+    shot.outcomes()
+    half_width = shot.cfg.goal_half_width
+    target = shot.command[:, 0].clamp(-half_width, half_width)
+    error = target - _robot_xy(env, _ROBOT)[:, 1]
+    lateral_speed = env.scene[_ROBOT.name].data.root_link_lin_vel_w[:, 1]
+    progress = torch.tanh(error / 0.15) * lateral_speed.clamp(-0.8, 0.8)
+    return progress * (shot.in_flight & shot.on_target)
+
+
 def guard_position(
     env: ManagerBasedRlEnv,
     std: float,

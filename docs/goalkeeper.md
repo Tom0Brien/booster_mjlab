@@ -93,6 +93,46 @@ reduced joint acceleration and slip on slow shots relative to the first save-onl
 V3 remains the comparison for standing stability on slow shots. Neither simulation
 comparison measures physical robot gait stability.
 
+## Training a policy from random weights
+
+The scratch run uses a new actor, critic and observation normalisers. It retains the 88 camera and robot
+observations and the 22 joint targets consumed by the C++ Keep role. PPO starts updating the actor on the first
+iteration. It uses left/right augmentation and the existing variations in foot friction, actuator gains,
+pushes, camera latency and missed detections.
+
+The first stage adds a torso tilt cost to the save-only task, increases the weight on lateral alignment and
+retains the fall, slip and action-change costs. The continuation starts at shot level 1 and rewards measured
+lateral velocity toward the projected crossing during on-target flight. It uses the same policy and optimizer
+that learned to stand in the first stage.
+
+```sh
+uv run train Mjlab-Goalkeeper-Scratch-Flat-DA-Booster-K1 \
+    --env.scene.num-envs 1024 --agent.max-iterations 601 --agent.save-interval 100 \
+    --agent.run-name scratch_intercept --agent.logger tensorboard
+
+uv run train Mjlab-Goalkeeper-Scratch-Progress-Flat-DA-Booster-K1 \
+    --env.scene.num-envs 1024 --agent.resume True --agent.load-run YOUR_SCRATCH_RUN \
+    --agent.load-checkpoint model_600.pt --agent.max-iterations 501 --agent.save-interval 100 \
+    --agent.run-name scratch_progress --agent.logger tensorboard
+```
+
+Each policy faced 102.4 simulated robot-minutes per held-out distribution. Early ends include falls,
+low base and illegal contact. The m100 row comes from its existing evaluation on the same seeds and settings.
+
+| Actor | Ready saves / contested | Ready early ends | Fast saves / contested | Fast early ends | NUSim saves / conceded | NUSim pitch p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Trained m100 | 1007 / 1174 | 2 | 378 / 750 | 1 | 18 / 14 | 7.68° |
+| Scratch checkpoint 600 | 329 / 1055 | 33 | 150 / 730 | 34 | 15 / 16 | 11.52° |
+| Scratch checkpoint 1100 | 360 / 1064 | 17 | 149 / 745 | 10 | 15 / 16 | 7.61° |
+
+All three completed the camera benchmark without a fall. On fast shots the continuation moved sideways at
+0.043 m/s on average, up from 0.036 m/s at checkpoint 600. M100 reached 0.293 m/s. Training from random
+weights produced an upright policy with less slip, but it still covers too little of the goal and terminates
+early more often. On 256 representative observations the two ONNX exports matched their PyTorch actors within
+0.000001 maximum absolute action error.
+
+[Held-out gait and outcome measurements](benchmarks/goalkeeper-scratch.csv)
+
 ## Stand-and-strafe baseline for the K1
 
 The standalone test role can use `k1_goalkeeper_intercept.onnx`. This model runs the original
